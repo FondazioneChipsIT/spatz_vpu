@@ -322,9 +322,9 @@ module spatz_controller
   // vl != 0 as seen by the issue guards, independent of spatz_req_valid:
   // in every branch of ex_issue the issued vl is zero only if vl_q is zero (scalar ops force vl = 1)
   logic issue_vl_nz;
-  // Scalar VSLDU moves (vmv.s.x / vfmv.s.f) are issued with vl = 0 (no-op) when vstart >= vl
-  assign issue_vl_nz = (buffer_spatz_req.op_arith.is_scalar && buffer_spatz_req.ex_unit == SLD) ? (vstart_q == '0 && vl_q != '0) :
-                       (vl_q != '0) || (buffer_spatz_req.op_arith.is_scalar && buffer_spatz_req.ex_unit == VFU);
+  assign issue_vl_nz = (vl_q != '0) ||
+                       (buffer_spatz_req.op_arith.is_scalar && (buffer_spatz_req.ex_unit inside {VFU, SLD})) ||
+                       (buffer_spatz_req.ex_unit == LSU && buffer_spatz_req.op inside {VLRE, VSR});
 
   // LSU ops whose EMUL is LMUL itself rather than (EEW/SEW)*LMUL:
   // indexed loads/stores (data EMUL = LMUL) and whole-register ops (EMUL = NREG, carried in vlmul)
