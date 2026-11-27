@@ -265,6 +265,7 @@ module spatz_controller
 
   // Spatz request
   spatz_req_t buffer_spatz_req;
+  logic [$bits(issue_req_i.id)-1:0] buffer_issue_id, issue_id_q;
   // Buffer state signals
   logic       req_buffer_ready, req_buffer_valid, req_buffer_pop;
 
@@ -313,7 +314,7 @@ module spatz_controller
   assign req_buffer_push  = decoder_rsp_valid && !decoder_rsp_illegal && issue_rsp_o.accept && !req_buffer_full_q;
   assign req_buffer_ready = !req_buffer_full_q;
   assign req_buffer_valid = req_buffer_full_q || req_buffer_push;
-  assign buffer_spatz_req = req_buffer_full_q ? req_buffer_data_q : decoder_rsp.spatz_req;
+  assign {buffer_spatz_req, buffer_issue_id} = req_buffer_full_q ? {req_buffer_data_q, issue_id_q} : {decoder_rsp.spatz_req, issue_req_i.id};
 
   always_comb begin : proc_req_buffer
     req_buffer_full_d = req_buffer_full_q;
@@ -321,7 +322,7 @@ module spatz_controller
     else if (req_buffer_full_q && req_buffer_pop) req_buffer_full_d = 1'b0;
   end
   `FF (req_buffer_full_q, req_buffer_full_d, 1'b0)
-  `FFL(req_buffer_data_q, decoder_rsp.spatz_req, req_buffer_push && !req_buffer_pop, '0)
+  `FFL({req_buffer_data_q, issue_id_q}, {decoder_rsp.spatz_req, issue_req_i.id}, req_buffer_push && !req_buffer_pop, '0)
 
   // vl != 0 as seen by the issue guards, independent of spatz_req_valid:
   // in every branch of ex_issue the issued vl is zero only if vl_q is zero
