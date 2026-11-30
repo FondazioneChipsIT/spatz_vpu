@@ -540,6 +540,8 @@ module spatz_decoder
         riscv_instr::VREDMINU_VS,
         riscv_instr::VREDMAX_VS,
         riscv_instr::VREDMAXU_VS,
+        riscv_instr::VWREDSUM_VS,
+        riscv_instr::VWREDSUMU_VS,
         riscv_instr::VMANDN_MM,
         riscv_instr::VMAND_MM,
         riscv_instr::VMOR_MM,
@@ -896,6 +898,18 @@ module spatz_decoder
             riscv_instr::VREDMAXU_VS: begin
               spatz_req.op                    = VMAXU;
               spatz_req.op_arith.is_reduction = 1'b1;
+              // Switch vs1 and vs2
+              spatz_req.vs1                   = arith_s2;
+              spatz_req.vs2                   = arith_s1;
+            end
+
+            riscv_instr::VWREDSUM_VS,
+            riscv_instr::VWREDSUMU_VS: begin
+              spatz_req.op                    = VADD;
+              spatz_req.op_arith.is_reduction = 1'b1;
+              spatz_req.op_arith.is_wred      = 1'b1;
+              // The vector operand moves to the vs1 slot below, so its signedness goes in signed_vs1
+              spatz_req.op_arith.signed_vs1   = decoder_req_i.instr inside {riscv_instr::VWREDSUM_VS};
               // Switch vs1 and vs2
               spatz_req.vs1                   = arith_s2;
               spatz_req.vs2                   = arith_s1;
@@ -2492,6 +2506,10 @@ module spatz_decoder
             (decoder_req_i.vtype.vsew == MAXEW || decoder_req_i.vtype.vlmul == LMUL_8)) ||
            ( spatz_req.op_arith.is_vext &&
             (decoder_req_i.vtype.vsew == EW_8  || decoder_req_i.vtype.vlmul == LMUL_F8))))
+        illegal_instr = 1'b1;
+
+      // Widening reductions accumulate at 2*SEW, so SEW = ELEN is reserved
+      if (spatz_req.ex_unit == VFU && spatz_req.op_arith.is_wred && decoder_req_i.vtype.vsew == MAXEW)
         illegal_instr = 1'b1;
 
       // Add correct reset_vstart value
