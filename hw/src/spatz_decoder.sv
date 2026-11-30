@@ -616,6 +616,8 @@ module spatz_decoder
         riscv_instr::VMV_V_I,
         riscv_instr::VMV_S_X,
         riscv_instr::VID_V,
+        riscv_instr::VZEXT_VF2,
+        riscv_instr::VSEXT_VF2,
         riscv_instr::VSLIDEUP_VX,
         riscv_instr::VSLIDEUP_VI,
         riscv_instr::VSLIDE1UP_VX,
@@ -753,6 +755,20 @@ module spatz_decoder
             riscv_instr::VSSUBU_VV,
             riscv_instr::VSSUBU_VX: begin
               spatz_req.op = VSSUBU;
+            end
+
+            riscv_instr::VZEXT_VF2,
+            riscv_instr::VSEXT_VF2: begin
+              spatz_req.op                  = VADD;
+              spatz_req.op_arith.widen_vs1  = 1'b1;
+              spatz_req.op_arith.widen_vs2  = 1'b1;
+              spatz_req.op_arith.is_vext    = 1'b1;
+              spatz_req.use_vs1             = 1'b0;
+              spatz_req.rs1                 = 1'b0;
+              if (decoder_req_i.instr inside {riscv_instr::VSEXT_VF2}) begin
+                spatz_req.op_arith.signed_vs1 = 1'b1;
+                spatz_req.op_arith.signed_vs2 = 1'b1;
+              end
             end
 
             // Vector Logic
@@ -2464,9 +2480,14 @@ module spatz_decoder
         
       // Widening/narrowing ops at SEW = ELEN would need a 2*ELEN-wide operand: reserved
       // At LMUL=8, the wide operand would need EMUL=16, which is reserved
+      // vzext/vsext.vf2 run as widening from SEW/2, LMUL/2 instead: SEW = MAXEW and
+      // LMUL = 8 are legal, but SEW = 8 (4-bit source) and LMUL = 1/8 (source EMUL 1/16) are reserved
       if (spatz_req.ex_unit == VFU && !spatz_req.op_arith.is_scalar &&
           (spatz_req.op_arith.is_narrowing || spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2) &&
-          (decoder_req_i.vtype.vsew == MAXEW || decoder_req_i.vtype.vlmul == LMUL_8))
+          ((!spatz_req.op_arith.is_vext &&
+            (decoder_req_i.vtype.vsew == MAXEW || decoder_req_i.vtype.vlmul == LMUL_8)) ||
+           ( spatz_req.op_arith.is_vext &&
+            (decoder_req_i.vtype.vsew == EW_8  || decoder_req_i.vtype.vlmul == LMUL_F8))))
         illegal_instr = 1'b1;
 
       // Add correct reset_vstart value
