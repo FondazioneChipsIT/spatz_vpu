@@ -699,6 +699,16 @@ module spatz_vfu
                 default: operand2 = {1*N_FU{spatz_req.rs2}};
               endcase
 
+            if (spatz_req.op == VID) begin
+              unique case (spatz_req.vtype.vsew)
+                EW_8:  for (int e = 0; e < N_FU*ELENB;   e++) operand1[e*8 +: 8] = 8'(vl_q + e);
+                EW_16: for (int e = 0; e < N_FU*ELENB/2; e++) operand1[e*16 +: 16] = 16'(vl_q + e);
+                EW_32: for (int e = 0; e < N_FU*ELENB/4; e++) operand1[e*32 +: 32] = 32'(vl_q + e);
+                default: if (MAXEW == EW_64)
+                      for (int e = 0; e < N_FU*ELENB/8; e++) operand1[e*64 +: 64] = 64'(vl_q + e);
+              endcase
+            end
+
             if ((spatz_req.op == VMERGE) || (spatz_req.op == VFMERGE)) begin
               automatic logic [N_FU*ELEN-1:0] mmask;
               mmask = '0;

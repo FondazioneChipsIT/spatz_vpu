@@ -150,7 +150,7 @@ package spatz_pkg;
     // Shifts,
     VSLL, VSRL, VSRA, VNSRL, VNSRA,
     // Merge, Move, Compress
-    VMERGE, VMV, VCOMPRESS,
+    VMERGE, VMV, VID, VCOMPRESS,
     // Mul/Mul-Add
     VMUL, VMULH, VMULHU, VMULHSU, VMACC, VNMSAC, VMADD, VNMSUB,
     // Div
