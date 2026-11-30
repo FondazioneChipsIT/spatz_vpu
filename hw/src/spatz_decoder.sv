@@ -450,12 +450,20 @@ module spatz_decoder
         riscv_instr::VRSUB_VI,
         riscv_instr::VWADD_VV,
         riscv_instr::VWADD_VX,
+        riscv_instr::VWADD_WV,
+        riscv_instr::VWADD_WX,
         riscv_instr::VWADDU_VV,
         riscv_instr::VWADDU_VX,
+        riscv_instr::VWADDU_WV,
+        riscv_instr::VWADDU_WX,
         riscv_instr::VWSUB_VV,
         riscv_instr::VWSUB_VX,
+        riscv_instr::VWSUB_WV,
+        riscv_instr::VWSUB_WX,
         riscv_instr::VWSUBU_VV,
         riscv_instr::VWSUBU_VX,
+        riscv_instr::VWSUBU_WV,
+        riscv_instr::VWSUBU_WX,
         riscv_instr::VSADD_VV,
         riscv_instr::VSADD_VX,
         riscv_instr::VSADD_VI,
@@ -663,11 +671,25 @@ module spatz_decoder
               spatz_req.op_arith.signed_vs2 = 1'b1;
             end
 
+            // Vector Widening Arithmetic, vs2 already 2*SEW wide: only vs1/rs1 is widened
+            riscv_instr::VWADD_WV,
+            riscv_instr::VWADD_WX: begin
+              spatz_req.op                  = VADD;
+              spatz_req.op_arith.widen_vs1  = 1'b1;
+              spatz_req.op_arith.signed_vs1 = 1'b1;
+            end
+
             riscv_instr::VWADDU_VV,
             riscv_instr::VWADDU_VX: begin
               spatz_req.op                 = VADD;
               spatz_req.op_arith.widen_vs1 = 1'b1;
               spatz_req.op_arith.widen_vs2 = 1'b1;
+            end
+
+            riscv_instr::VWADDU_WV,
+            riscv_instr::VWADDU_WX: begin
+              spatz_req.op                 = VADD;
+              spatz_req.op_arith.widen_vs1 = 1'b1;
             end
 
             riscv_instr::VWSUB_VV,
@@ -679,11 +701,24 @@ module spatz_decoder
               spatz_req.op_arith.signed_vs2 = 1'b1;
             end
 
+            riscv_instr::VWSUB_WV,
+            riscv_instr::VWSUB_WX: begin
+              spatz_req.op                  = VSUB;
+              spatz_req.op_arith.widen_vs1  = 1'b1;
+              spatz_req.op_arith.signed_vs1 = 1'b1;
+            end
+
             riscv_instr::VWSUBU_VV,
             riscv_instr::VWSUBU_VX: begin
               spatz_req.op                 = VSUB;
               spatz_req.op_arith.widen_vs1 = 1'b1;
               spatz_req.op_arith.widen_vs2 = 1'b1;
+            end
+
+            riscv_instr::VWSUBU_WV,
+            riscv_instr::VWSUBU_WX: begin
+              spatz_req.op                 = VSUB;
+              spatz_req.op_arith.widen_vs1 = 1'b1;
             end
 
             riscv_instr::VSADD_VV,
