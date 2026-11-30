@@ -517,11 +517,13 @@ module spatz_decoder
         riscv_instr::VSRL_VI,
         riscv_instr::VNSRL_WX,
         riscv_instr::VNSRL_WI,
+        riscv_instr::VNSRL_WV,
         riscv_instr::VSRA_VV,
         riscv_instr::VSRA_VX,
         riscv_instr::VSRA_VI,
         riscv_instr::VNSRA_WX,
         riscv_instr::VNSRA_WI,
+        riscv_instr::VNSRA_WV,
         riscv_instr::VMIN_VV,
         riscv_instr::VMIN_VX,
         riscv_instr::VMINU_VV,
@@ -913,7 +915,8 @@ module spatz_decoder
             riscv_instr::VSRL_VX,
             riscv_instr::VSRL_VI,
             riscv_instr::VNSRL_WX,
-            riscv_instr::VNSRL_WI: begin
+            riscv_instr::VNSRL_WI,
+            riscv_instr::VNSRL_WV: begin
               spatz_req.op = VSRL;
               if (func3 == OPIVI) begin
                 spatz_req.rs1 = elen_t'(arith_s1);
@@ -927,7 +930,8 @@ module spatz_decoder
             riscv_instr::VSRA_VX,
             riscv_instr::VSRA_VI,
             riscv_instr::VNSRA_WX,
-            riscv_instr::VNSRA_WI: begin
+            riscv_instr::VNSRA_WI,
+            riscv_instr::VNSRA_WV: begin
               spatz_req.op = VSRA;
               if (func3 == OPIVI) begin
                 spatz_req.rs1 = elen_t'(arith_s1);
