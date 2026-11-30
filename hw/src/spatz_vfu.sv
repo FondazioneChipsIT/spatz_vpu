@@ -249,7 +249,7 @@ module spatz_vfu
   // SEW-wide elements next to the 2*SEW-wide vs2, so each vs1 word serves two
   // passes, first its lower half (narrowing_upper_q = 0), then its upper half.
   logic narrow_vs1;
-  assign narrow_vs1 = spatz_req.op_arith.is_narrowing && spatz_req.use_vs1;
+  assign narrow_vs1 = spatz_req.op_arith.is_narrowing && spatz_req.use_vs1 && !is_fpu_insn;
 
   // Which half of operand1 a widened/narrow vs1 comes from in this pass
   logic vs1_upper_half;
