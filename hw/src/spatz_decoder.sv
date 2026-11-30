@@ -615,6 +615,7 @@ module spatz_decoder
         riscv_instr::VMV_V_X,
         riscv_instr::VMV_V_I,
         riscv_instr::VMV_S_X,
+        riscv_instr::VID_V,
         riscv_instr::VSLIDEUP_VX,
         riscv_instr::VSLIDEUP_VI,
         riscv_instr::VSLIDE1UP_VX,
@@ -1133,6 +1134,12 @@ module spatz_decoder
               spatz_req.vs2                = spatz_req.vs1;
               spatz_req.use_vs2            = (func3 == OPIVV);
               spatz_req.op_arith.is_scalar = decoder_req_i.instr inside {riscv_instr::VMV_S_X};
+            end
+
+            riscv_instr::VID_V: begin
+              spatz_req.op                 = VID;
+              spatz_req.use_vs1            = 1'b0;
+              spatz_req.use_vs2            = 1'b0;
             end
             
             riscv_instr::VMV1R_V,
