@@ -312,6 +312,17 @@ module spatz_vfu
   logic vfu_drained;
   assign vfu_drained = !is_fpu_busy && !is_ipu_busy && !divsqrt_inflight_q && !(|result_valid);
 
+  // vmsbf/vmsif/vmsof: vd is computed per VRF word here and passed through the
+  // IPU. mset_found_q: a set (active) bit of vs2 was found in an earlier word.
+  logic is_mset;
+  assign is_mset = spatz_req.op inside {VMSBF, VMSIF, VMSOF};
+
+  logic mset_found_d, mset_found_q;
+  `FF(mset_found_q, mset_found_d, 1'b0)
+  
+  vrf_data_t mset_result;
+  logic      mset_word_has_set;
+
   always_comb begin: control_proc
     // Maintain state
     vl_d              = vl_q;
@@ -320,6 +331,7 @@ module spatz_vfu
     state_d           = state_q;
     narrowing_upper_d = narrowing_upper_q;
     widening_upper_d  = widening_upper_q;
+    mset_found_d        = mset_found_q;
 
     // We are not stalling
     stall = 1'b0;
@@ -341,6 +353,8 @@ module spatz_vfu
       narrowing_upper_d = narrowing_upper_q ^ spatz_req.op_arith.is_narrowing;
       // toggle the signal if requires widening
       widening_upper_d  = widening_upper_q ^ (spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2 || spatz_req.op_arith.is_wred);
+      // Update mset_found if this is a vmsbf/vmsif/vmsof instruction and the current VRF word has any set bits
+      mset_found_d      = mset_found_q | (is_mset && mset_word_has_set);
     end
 
     // Current state of the VFU
@@ -384,6 +398,7 @@ module spatz_vfu
           running_d[spatz_req.id] = 1'b0;
           widening_upper_d        = 1'b0;
           narrowing_upper_d       = 1'b0;
+          mset_found_d            = 1'b0;
         end
       end else begin
         spatz_req_ready         = spatz_req_valid;
@@ -393,6 +408,7 @@ module spatz_vfu
         running_d[spatz_req.id] = 1'b0;
         widening_upper_d        = 1'b0;
         narrowing_upper_d       = 1'b0;
+        mset_found_d            = 1'b0;
       end
     end
     // Do we have a new instruction?
@@ -663,6 +679,38 @@ module spatz_vfu
   logic is_cmp_req;
   assign is_cmp_req = (spatz_req.op == VFCMP) || spatz_req.op inside {VMSEQ, VMSNE, VMSLT, VMSLTU, VMSLE, VMSLEU, VMSGT, VMSGTU, VMADC, VMSBC};
 
+  always_comb begin : proc_mset
+    // Bit index of this word's bit 0, and how many of its bits are below vl.
+    // vl in bits comes in rs1; vl_q counts SEW-wide chunks (mask vl cap).
+    automatic elen_t     base   = elen_t'(vl_q) << (spatz_req.vtype.vsew + 3);
+    automatic elen_t     nvalid = (spatz_req.rs1 > base) ? spatz_req.rs1 - base : '0;
+    automatic vrf_data_t in_vl, active, set, pre, seen, f;
+
+    for (int b = 0; b < VRFWordWidth; b++)
+      in_vl[b] = (b < nvalid);
+
+    active = spatz_req.use_vs1 ? vrf_rdata_i[1] : '1;  // v0 word when masked
+    set    = vrf_rdata_i[0] & active & in_vl;            // counted bits of vs2
+
+    // Inclusive prefix OR in log2(VRFWordWidth) levels
+    pre = set;
+    for (int s = 1; s < VRFWordWidth; s = s << 1)
+      pre = pre | (pre << s);
+
+    // A counted set bit strictly before bit b (in this word or an earlier one)
+    seen = (pre << 1) | {VRFWordWidth{mset_found_q}};
+
+    unique case (spatz_req.op)
+      VMSBF:   f = ~seen & ~set;
+      VMSIF:   f = ~seen;
+      default: f = ~seen &  set;   // VMSOF
+    endcase
+
+    // Inactive bits keep the old vd; bits >= vl are set (tail agnostic)
+    mset_result       = (f & active & in_vl) | (vrf_rdata_i[2] & ~active & in_vl) | ~in_vl;
+    mset_word_has_set = |set;
+  end : proc_mset
+
   // Ordered reduction bookkeeping
   vlen_t     ord_idx_d, ord_idx_q;     // index of the next element to add
   vrf_data_t ord_word_d, ord_word_q;   // VRF word currently being consumed
@@ -776,6 +824,8 @@ module spatz_vfu
                       for (int e = 0; e < N_FU*ELENB/8; e++) operand1[e*64 +: 64] = 64'(vl_q + e);
               endcase
             end
+
+            if (is_mset) operand1 = mset_result;
 
             if ((spatz_req.op == VMERGE) || (spatz_req.op == VFMERGE)) begin
               automatic logic [N_FU*ELEN-1:0] mmask;

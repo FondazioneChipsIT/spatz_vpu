@@ -620,6 +620,9 @@ module spatz_decoder
         riscv_instr::VMV_V_I,
         riscv_instr::VMV_S_X,
         riscv_instr::VID_V,
+        riscv_instr::VMSBF_M,
+        riscv_instr::VMSIF_M,
+        riscv_instr::VMSOF_M,
         riscv_instr::VZEXT_VF2,
         riscv_instr::VSEXT_VF2,
         riscv_instr::VSLIDEUP_VX,
@@ -1174,6 +1177,23 @@ module spatz_decoder
               spatz_req.op                 = VID;
               spatz_req.use_vs1            = 1'b0;
               spatz_req.use_vs2            = 1'b0;
+            end
+
+            riscv_instr::VMSBF_M,
+            riscv_instr::VMSIF_M,
+            riscv_instr::VMSOF_M: begin
+              spatz_req.op = (decoder_req_i.instr inside {riscv_instr::VMSBF_M}) ? VMSBF :
+                             (decoder_req_i.instr inside {riscv_instr::VMSIF_M}) ? VMSIF : VMSOF;
+              // When masked, v0 is read word by word on the vs1 port and the old vd
+              // on the vd port; the VFU's own v0.t fetch and masked write-back are
+              // bypassed (vm = 1)
+              spatz_req.op_arith.vm = 1'b1;
+              spatz_req.use_vs1     = !arith_vm;
+              spatz_req.vs1         = '0;
+              spatz_req.vd_is_src   = !arith_vm;
+              // Reserved: vd overlapping vs2, or v0 when masked
+              if (arith_d == arith_s2 || (!arith_vm && arith_d == '0))
+                illegal_instr = 1'b1;
             end
             
             riscv_instr::VMV1R_V,
