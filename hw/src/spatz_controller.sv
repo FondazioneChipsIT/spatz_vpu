@@ -904,6 +904,11 @@ module spatz_controller
             spatz_req.vstart = '0;
           end
 
+          if (spatz_req.op_arith.is_vext) begin
+            spatz_req.vtype.vsew = rvv_pkg::vew_e'(vtype_q.vsew - 1);
+            spatz_req.vtype.vlmul = rvv_pkg::vlmul_e'(vtype_q.vlmul - 1);
+          end
+
 	        // Cap vl for mask instructions
           if (spatz_req.op inside {VMAND, VMANDNOT, VMOR, VMXOR,
                                    VMORNOT, VMNAND, VMNOR, VMXNOR}) begin
