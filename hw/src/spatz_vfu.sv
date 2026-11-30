@@ -253,6 +253,16 @@ module spatz_vfu
   logic widening_upper_d, widening_upper_q;
   `FF(widening_upper_q, widening_upper_d, 1'b0)
 
+  // Narrowing instruction with a narrow vector vs1 (vnsrl/vnsra.wv): vs1 holds
+  // SEW-wide elements next to the 2*SEW-wide vs2, so each vs1 word serves two
+  // passes, first its lower half (narrowing_upper_q = 0), then its upper half.
+  logic narrow_vs1;
+  assign narrow_vs1 = spatz_req.op_arith.is_narrowing && spatz_req.use_vs1;
+
+  // Which half of operand1 a widened/narrow vs1 comes from in this pass
+  logic vs1_upper_half;
+  assign vs1_upper_half = narrow_vs1 ? narrowing_upper_q : widening_upper_q;
+
   // Are any results valid?
   logic [N_FU*ELEN-1:0]  result;
   logic [N_FU*ELENB-1:0] result_valid;
@@ -575,10 +585,17 @@ module spatz_vfu
       tail_mask[b*8 +: 8] = (b < valid_bytes_rd) ? 8'hFF : 8'h00;
   end: proc_tail_mask
 
+  // Tail mask per read port (0: vs2, 1: vs1, 2: vd). By default every port
+  // uses the common mask above.
+  vrf_data_t [2:0] port_tail_mask;
+  always_comb begin: proc_port_tail_mask
+    port_tail_mask = {3{tail_mask}};
+  end: proc_port_tail_mask
+
   // apply mask to read data
   vrf_data_t [2:0] vrf_rdata_masked;
   for (genvar i = 0; i < 3; i++) begin: gen_data_mask
-    assign vrf_rdata_masked[i] = vrf_rdata_i[i] & tail_mask;
+    assign vrf_rdata_masked[i] = vrf_rdata_i[i] & port_tail_mask[i];
   end: gen_data_mask
 
   // Operands and result signals
@@ -1524,12 +1541,12 @@ module spatz_vfu
           // Did we commit a word already?
           if (word_issued) begin
             vreg_addr_d[0] = vreg_addr_d[0] + (!spatz_req.op_arith.widen_vs2 || widening_upper_q || spatz_req.op_arith.is_ordered);
-            vreg_addr_d[1] = vreg_addr_d[1] + (!spatz_req.op_arith.widen_vs1 || widening_upper_q || spatz_req.op_arith.is_ordered);
+            vreg_addr_d[1] = vreg_addr_d[1] + (narrow_vs1 ? narrowing_upper_q : (!spatz_req.op_arith.widen_vs1 || widening_upper_q || spatz_req.op_arith.is_ordered));
             vreg_addr_d[2] = vreg_addr_d[2] + (!spatz_req.op_arith.is_reduction && (!spatz_req.op_arith.is_narrowing || narrowing_upper_q) && !is_cmp_req);
           end
           end else if (spatz_req_valid && vl_q < spatz_req.vl && word_issued) begin
             vreg_addr_d[0] = vreg_addr_q[0] + (!spatz_req.op_arith.widen_vs2 || widening_upper_q || spatz_req.op_arith.is_ordered);
-            vreg_addr_d[1] = vreg_addr_q[1] + (!spatz_req.op_arith.widen_vs1 || widening_upper_q || spatz_req.op_arith.is_ordered);
+            vreg_addr_d[1] = vreg_addr_q[1] + (narrow_vs1 ? narrowing_upper_q : (!spatz_req.op_arith.widen_vs1 || widening_upper_q || spatz_req.op_arith.is_ordered));
             vreg_addr_d[2] = vreg_addr_q[2] + (!spatz_req.op_arith.is_reduction && (!spatz_req.op_arith.is_narrowing || narrowing_upper_q) && !is_cmp_req);
           end
         end
@@ -1831,7 +1848,7 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
 
   logic [N_FU*ELEN-1:0] ipu_wide_operand1, ipu_wide_operand2, ipu_wide_operand3;
   always_comb begin: gen_ipu_widening
-    automatic logic [N_FU*ELEN/2-1:0] shift_operand1 = !widening_upper_q ? operand1[N_FU*ELEN/2-1:0] : operand1[N_FU*ELEN-1:N_FU*ELEN/2];
+    automatic logic [N_FU*ELEN/2-1:0] shift_operand1 = !vs1_upper_half ? operand1[N_FU*ELEN/2-1:0] : operand1[N_FU*ELEN-1:N_FU*ELEN/2];
     automatic logic [N_FU*ELEN/2-1:0] shift_operand2 = !widening_upper_q ? operand2[N_FU*ELEN/2-1:0] : operand2[N_FU*ELEN-1:N_FU*ELEN/2];
 
     ipu_wide_operand1 = operand1;
@@ -1841,7 +1858,7 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
     case (spatz_req.vtype.vsew)
       EW_32: begin
         for (int el = 0; el < N_FU; el++) begin
-          if (spatz_req.op_arith.widen_vs1 && MAXEW == EW_64)
+          if ((spatz_req.op_arith.widen_vs1 || narrow_vs1) && MAXEW == EW_64)
             ipu_wide_operand1[64*el +: 64] = spatz_req.op_arith.signed_vs1 ? {{32{shift_operand1[32*el+31]}}, shift_operand1[32*el +: 32]} : {32'b0, shift_operand1[32*el +: 32]};
 
           if (spatz_req.op_arith.widen_vs2 && MAXEW == EW_64)
@@ -1850,7 +1867,7 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
       end
       EW_16: begin
         for (int el = 0; el < (MAXEW == EW_64 ? 2*N_FU : N_FU); el++) begin
-          if (spatz_req.op_arith.widen_vs1)
+          if (spatz_req.op_arith.widen_vs1 || narrow_vs1)
             ipu_wide_operand1[32*el +: 32] = spatz_req.op_arith.signed_vs1 ? {{16{shift_operand1[16*el+15]}}, shift_operand1[16*el +: 16]} : {16'b0, shift_operand1[16*el +: 16]};
 
           if (spatz_req.op_arith.widen_vs2)
@@ -1859,7 +1876,7 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
       end
       EW_8: begin
         for (int el = 0; el < (MAXEW == EW_64 ? 4*N_FU : 2*N_FU); el++) begin
-          if (spatz_req.op_arith.widen_vs1)
+          if (spatz_req.op_arith.widen_vs1 || narrow_vs1)
             ipu_wide_operand1[16*el +: 16] = spatz_req.op_arith.signed_vs1 ? {{8{shift_operand1[8*el+7]}}, shift_operand1[8*el +: 8]} : {8'b0, shift_operand1[8*el +: 8]};
 
           if (spatz_req.op_arith.widen_vs2)
