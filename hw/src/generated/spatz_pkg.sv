@@ -205,6 +205,7 @@ package spatz_pkg;
     logic switch_rs1_rd;
     logic is_int_scalar_move;
     logic is_vext;
+    logic is_wred;
 
     logic widen_vs1;
     logic widen_vs2;
