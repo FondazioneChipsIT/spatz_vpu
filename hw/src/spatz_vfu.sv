@@ -317,7 +317,8 @@ module spatz_vfu
       vl_d              = vl_q + nr_elem_word;
       // Update narrowing information
       narrowing_upper_d = narrowing_upper_q ^ spatz_req.op_arith.is_narrowing;
-      widening_upper_d  = widening_upper_q ^ (spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2); // toggle the signal if requires widening
+      // toggle the signal if requires widening
+      widening_upper_d  = widening_upper_q ^ (spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2 || spatz_req.op_arith.is_wred);
     end
 
     // Current state of the VFU
@@ -980,6 +981,29 @@ module spatz_vfu
   logic fu_word_can_advance;
   assign fu_word_can_advance = !divsqrt_shared_active || (fu_word_complete && vrf_wvalid_i);
 
+  // Widening reduction (vwredsum/vwredsumu): the reduction runs at 2*SEW, so each
+  // SEW-wide vs2 VRF word is consumed as two 2*SEW words, first its lower half
+  // (widening_upper_q = 0), then its upper half, each element sign/zero-extended.
+  vrf_data_t red_vs_rdata;
+  always_comb begin : proc_red_vs_rdata
+    automatic logic [VRFWordWidth/2-1:0] half = widening_upper_q ? vrf_rdata_i[1][VRFWordWidth/2 +: VRFWordWidth/2]
+                                                                 : vrf_rdata_i[1][0 +: VRFWordWidth/2];
+    automatic logic sgn = spatz_req.op_arith.signed_vs1;
+
+    red_vs_rdata = vrf_rdata_i[1];
+    if (spatz_req.op_arith.is_wred) begin
+      unique case (spatz_req.vtype.vsew)  // already the destination width
+        EW_16: for (int e = 0; e < VRFWordWidth/16; e++)
+                 red_vs_rdata[16*e +: 16] = {{8 {sgn & half[8*e  + 7]}}, half[8*e  +: 8 ]};
+        EW_32: for (int e = 0; e < VRFWordWidth/32; e++)
+                 red_vs_rdata[32*e +: 32] = {{16{sgn & half[16*e + 15]}}, half[16*e +: 16]};
+        EW_64: if (MAXEW == EW_64) for (int e = 0; e < VRFWordWidth/64; e++)
+                 red_vs_rdata[64*e +: 64] = {{32{sgn & half[32*e + 31]}}, half[32*e +: 32]};
+        default:;
+      endcase
+    end
+  end : proc_red_vs_rdata
+
   always_comb begin: proc_reduction
     // Maintain state
     reduction_state_d   = reduction_state_q;
@@ -1063,14 +1087,14 @@ module spatz_vfu
     // use of reduction useless value
     unique case (spatz_req.vtype.vsew)
       EW_8:
-        reduction_vector_data = (vrf_rdata_i[1] & mask & v0_mask) | ({N_FU*(ELEN/8){reduction_neutral_value[7:0]}} & ~(mask & v0_mask));
+        reduction_vector_data = (red_vs_rdata & mask & v0_mask) | ({N_FU*(ELEN/8){reduction_neutral_value[7:0]}} & ~(mask & v0_mask));
       EW_16:
-        reduction_vector_data = (vrf_rdata_i[1] & mask & v0_mask) | ({N_FU*(ELEN/16){reduction_neutral_value[15:0]}} & ~(mask & v0_mask));
+        reduction_vector_data = (red_vs_rdata & mask & v0_mask) | ({N_FU*(ELEN/16){reduction_neutral_value[15:0]}} & ~(mask & v0_mask));
       EW_32:
-        reduction_vector_data = (vrf_rdata_i[1] & mask & v0_mask) | ({N_FU*(ELEN/32){reduction_neutral_value[31:0]}} & ~(mask & v0_mask));
+        reduction_vector_data = (red_vs_rdata & mask & v0_mask) | ({N_FU*(ELEN/32){reduction_neutral_value[31:0]}} & ~(mask & v0_mask));
       default:
         if (MAXEW == EW_64)
-          reduction_vector_data = (vrf_rdata_i[1] & mask & v0_mask) | ({N_FU{reduction_neutral_value[63:0]}} & ~(mask & v0_mask));
+          reduction_vector_data = (red_vs_rdata & mask & v0_mask) | ({N_FU{reduction_neutral_value[63:0]}} & ~(mask & v0_mask));
     endcase
 
     unique case (reduction_state_q)
@@ -1472,12 +1496,12 @@ module spatz_vfu
           // Did we commit a word already?
           if (word_issued) begin
             vreg_addr_d[0] = vreg_addr_d[0] + (!spatz_req.op_arith.widen_vs2 || widening_upper_q || spatz_req.op_arith.is_ordered);
-            vreg_addr_d[1] = vreg_addr_d[1] + (narrow_vs1 ? narrowing_upper_q : (!spatz_req.op_arith.widen_vs1 || widening_upper_q || spatz_req.op_arith.is_ordered));
+            vreg_addr_d[1] = vreg_addr_d[1] + (narrow_vs1 ? narrowing_upper_q : (!(spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.is_wred) || widening_upper_q || spatz_req.op_arith.is_ordered));
             vreg_addr_d[2] = vreg_addr_d[2] + (!spatz_req.op_arith.is_reduction && (!spatz_req.op_arith.is_narrowing || narrowing_upper_q) && !is_cmp_req);
           end
           end else if (spatz_req_valid && vl_q < spatz_req.vl && word_issued) begin
             vreg_addr_d[0] = vreg_addr_q[0] + (!spatz_req.op_arith.widen_vs2 || widening_upper_q || spatz_req.op_arith.is_ordered);
-            vreg_addr_d[1] = vreg_addr_q[1] + (narrow_vs1 ? narrowing_upper_q : (!spatz_req.op_arith.widen_vs1 || widening_upper_q || spatz_req.op_arith.is_ordered));
+            vreg_addr_d[1] = vreg_addr_q[1] + (narrow_vs1 ? narrowing_upper_q : (!(spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.is_wred) || widening_upper_q || spatz_req.op_arith.is_ordered));
             vreg_addr_d[2] = vreg_addr_q[2] + (!spatz_req.op_arith.is_reduction && (!spatz_req.op_arith.is_narrowing || narrowing_upper_q) && !is_cmp_req);
           end
         end

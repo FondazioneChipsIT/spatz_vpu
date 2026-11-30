@@ -909,6 +909,10 @@ module spatz_controller
             spatz_req.vtype.vlmul = rvv_pkg::vlmul_e'(vtype_q.vlmul - 1);
           end
 
+          // Widening reductions run at the destination width 2*SEW; vl stays the element count
+          if (spatz_req.op_arith.is_wred)
+            spatz_req.vtype.vsew = rvv_pkg::vew_e'(vtype_q.vsew + 1);
+
 	        // Cap vl for mask instructions
           if (spatz_req.op inside {VMAND, VMANDNOT, VMOR, VMXOR,
                                    VMORNOT, VMNAND, VMNOR, VMXNOR}) begin
