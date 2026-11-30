@@ -915,10 +915,16 @@ module spatz_controller
 
 	        // Cap vl for mask instructions
           if (spatz_req.op inside {VMAND, VMANDNOT, VMOR, VMXOR,
-                                   VMORNOT, VMNAND, VMNOR, VMXNOR}) begin
+                                   VMORNOT, VMNAND, VMNOR, VMXNOR,
+                                   VMSBF, VMSIF, VMSOF}) begin
             spatz_req.vl     = (vl_q + (8 << int'(spatz_req.vtype.vsew)) - 1) >> (int'(spatz_req.vtype.vsew) + 3);
             spatz_req.vstart = '0;
           end
+
+          // vmsbf/vmsif/vmsof need vl in bits (the capped vl above counts SEW-wide chunks):
+          // pass it in rs1, which they don't use otherwise
+          if (spatz_req.op inside {VMSBF, VMSIF, VMSOF})
+            spatz_req.rs1 = elen_t'(vl_q);
 
 `ifdef VENTAGLIO
           // Is this a VTL related instruction?
