@@ -1431,7 +1431,7 @@ module spatz_decoder
               riscv_instr::VFREDOSUM_VS: begin
                 spatz_req.op                    = VFADD;
                 spatz_req.op_arith.is_reduction = 1'b1;
-                spatz_req.op_arith.is_ordered   = (decoder_req_i.instr == riscv_instr::VFREDOSUM_VS);
+                spatz_req.op_arith.is_ordered   = decoder_req_i.instr inside {riscv_instr::VFREDOSUM_VS};
                 // Switch vs1 and vs2
                 spatz_req.vs1                   = arith_s2;
                 spatz_req.vs2                   = arith_s1;
@@ -2350,7 +2350,7 @@ module spatz_decoder
 
       // vtype.vill set: every instruction that depends on vtype is illegal
       if (decoder_req_i.vtype.vill &&
-          ( spatz_req.ex_unit inside {LSU, SLD} ||
+          ( (spatz_req.ex_unit inside {LSU, SLD} && !(spatz_req.op inside {VLRE, VSR})) ||
            (spatz_req.ex_unit == VFU &&
             (!spatz_req.op_arith.is_scalar || spatz_req.use_vs2)) ))
         illegal_instr = 1'b1;

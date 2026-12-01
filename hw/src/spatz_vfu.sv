@@ -578,7 +578,7 @@ module spatz_vfu
   logic v0_t_read_done;
   logic switch_to_read_v0t;
   assign switch_to_read_v0t = (operand_state_q == READ_OPERANDS) && spatz_req_valid
-                          && !spatz_req.op_arith.is_scalar && !spatz_req.op_arith.vm
+                          && !spatz_req.op_arith.is_scalar && (!spatz_req.op_arith.vm || spatz_req.op_arith.use_carry_borrow_in)
                           && !v0_t_read_done && !spatz_req.op_arith.is_reduction;
 
   // Whole-register mask reads (v0 / old vd): 2 VRF words per cycle (read ports 0 and 1)
