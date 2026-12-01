@@ -651,7 +651,7 @@ module spatz_vfu
   assign ord_idx_in_word = ord_idx_q & (vlen_t'(nr_elem_word) - 1);
 
   always_comb begin: proc_ordered_helpers
-  
+
     ord_idx_next    = ord_idx_q + 1;
     ord_last        = (ord_idx_next >= spatz_req.vl);
     ord_need_word   = ((ord_idx_next & (vlen_t'(nr_elem_word) - 1)) == '0);
@@ -2095,7 +2095,7 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
         .vectorial_op_i(fpu_vectorial_op_q                                     ),
         .op_mod_i      (fpu_op_mode_q                                          ),
         .tag_i         (input_tag_q                                            ),
-        .simd_mask_i   (fpu_simd_mask                                          ),
+        .simd_mask_i   ('1                                                     ),
         .rnd_mode_i    (rm_q                                                   ),
         .result_o      (fpu_result[fpu*ELEN +: ELEN]                           ),
         .out_valid_o   (int_fpu_result_valid                                   ),
