@@ -682,11 +682,6 @@ module spatz_vfu
   end
   `FF(v0_t_read_done,v0_t_read_done_d,1'b0,clk_i,rst_ni);
 
-  logic switch_to_read_v0t;
-  assign switch_to_read_v0t = (operand_state_q == READ_OPERANDS) && spatz_req_valid
-                          && !spatz_req.op_arith.is_scalar && (!spatz_req.op_arith.vm || spatz_req.op_arith.use_carry_borrow_in)
-                          && !v0_t_read_done && !spatz_req.op_arith.is_reduction;
-
   always_comb begin: operand_selection
     operand_state_d = operand_state_q;
       unique case(operand_state_q)
