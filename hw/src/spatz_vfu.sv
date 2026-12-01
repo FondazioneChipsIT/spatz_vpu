@@ -622,10 +622,9 @@ module spatz_vfu
     if (mrd_pair_valid)
       for (int w = 0; w < NrWordsPerVector; w++)
         if (w == 2*mrd_cnt_q || w == 2*mrd_cnt_q + 1) begin
-          automatic vrf_data_t word = vrf_rdata_i[w - 2*mrd_cnt_q];
-          if (mrd_v0)  operand_v0_t_d          [w*VRFWordWidth +: VRFWordWidth] = word;
-          if (mrd_vd)  cmp_mask_dst_d          [w*VRFWordWidth +: VRFWordWidth] = word;
-          if (mrd_red) reduction_operand_v0_t_d[w*VRFWordWidth +: VRFWordWidth] = word;
+          if (mrd_v0)  operand_v0_t_d          [w*VRFWordWidth +: VRFWordWidth] = vrf_rdata_i[w - 2*mrd_cnt_q];
+          if (mrd_vd)  cmp_mask_dst_d          [w*VRFWordWidth +: VRFWordWidth] = vrf_rdata_i[w - 2*mrd_cnt_q];
+          if (mrd_red) reduction_operand_v0_t_d[w*VRFWordWidth +: VRFWordWidth] = vrf_rdata_i[w - 2*mrd_cnt_q];
         end
   end
   `FF(operand_v0_t_q,           operand_v0_t_d,           '0)
@@ -1721,15 +1720,16 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
   assign vrf_re_o    = vreg_r_req;
   assign vrf_we_o    = vreg_we;
   assign vrf_wbe_o   = vreg_wbe;
+
+  // Compare writeback: v0 mask and old vd for the mask word being written
+  logic [VRFWordWidth-1:0] cmp_v0_w, cmp_old_w;
+  assign cmp_v0_w  = operand_v0_t_q  [cmp_mw_idx*VRFWordWidth +: VRFWordWidth];
+  assign cmp_old_w = cmp_dst_inactive[cmp_mw_idx*VRFWordWidth +: VRFWordWidth];
+
   always_comb begin : vrf_wdata_proc
     if (result_tag.is_cmp) begin
-      if(result_tag.vm)
-        vrf_wdata_o = wdata_q | vreg_wdata;
-      else begin
-        automatic logic [VRFWordWidth-1:0] v0_w  = operand_v0_t_q  [cmp_mw_idx*VRFWordWidth +: VRFWordWidth];
-        automatic logic [VRFWordWidth-1:0] old_w = cmp_dst_inactive[cmp_mw_idx*VRFWordWidth +: VRFWordWidth];
-        vrf_wdata_o = ((wdata_q | vreg_wdata) & v0_w) | (old_w & ~v0_w);
-      end
+      if(result_tag.vm) vrf_wdata_o = wdata_q | vreg_wdata;
+      else vrf_wdata_o = ((wdata_q | vreg_wdata) & cmp_v0_w) | (cmp_old_w & ~cmp_v0_w);
     end else begin
       vrf_wdata_o = vreg_wdata;
     end
@@ -2067,11 +2067,11 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
 
       localparam int unsigned FpuNumLanes = fpnew_pkg::max_num_lanes(FPUFeatures.Width, FPUFeatures.FpFmtMask, FPUFeatures.EnableVectors);
       logic [FpuNumLanes-1:0] fpu_simd_mask;
+      int unsigned            op_width;
 
       always_comb begin : gen_simd_mask
         // A lane is valid if the widest format of the op fits in it
-        automatic int unsigned op_width = fpnew_pkg::maximum(fpnew_pkg::fp_width(fpu_src_fmt_q),
-                                                            fpnew_pkg::fp_width(fpu_dst_fmt_q));
+        op_width = fpnew_pkg::maximum(fpnew_pkg::fp_width(fpu_src_fmt_q), fpnew_pkg::fp_width(fpu_dst_fmt_q));
         if (fpu_op_q inside {fpnew_pkg::F2I, fpnew_pkg::I2F})
           op_width = fpnew_pkg::maximum(op_width, fpnew_pkg::int_width(fpu_int_fmt_q));
 
