@@ -1302,9 +1302,11 @@ module spatz_vlsu
     end
   end
 
-  // verilator lint_off LATCH
   always_comb begin
-    load_wbe = '0;
+    load_wbe   = '0;
+    vm_wbe     = '0;
+    store_strb = '0;
+    vm_strb    = '0;
 
     vrf_raddr_o     = (state_q == VLSU_ReadingV0_t)? {v0_t_vreg_addr_hi, v0_t_vreg_addr_lo}:{vs2_vreg_addr, vd_vreg_addr};
     vrf_re_o        = '0;
@@ -1641,7 +1643,6 @@ module spatz_vlsu
       end
     end
   end
-  // verilator lint_on LATCH
 
   // Create memory requests
   for (genvar port = 0; port < NrMemPorts; port++) begin : gen_mem_req

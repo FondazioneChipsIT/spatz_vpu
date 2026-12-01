@@ -445,6 +445,12 @@ module spatz_controller
     seg_writer_d             = seg_writer_q;
     vd_base_d                = vd_base_q;
     wrote_result_narrowing_d = wrote_result_narrowing_q;
+
+    // Hazard scratch values: only meaningful for a new instruction, zero otherwise
+    span_vs1    = '0; span_vs2    = '0; span_vd    = '0;
+    raw_vs1     = '0; raw_vs2     = '0; raw_vd     = '0; war_vd = '0;
+    nochain_vs1 = '0; nochain_vs2 = '0; nochain_vd = '0;
+
 `ifdef VENTAGLIO
     vtl_table_d              = vtl_table_q;
     sb_vtl_redirect_read_o    = '0;
@@ -733,8 +739,6 @@ module spatz_controller
       end
 `endif
 
-      span_vs1 = '0; span_vs2 = '0; span_vd = '0;
-      raw_vs1  = '0; raw_vs2  = '0; raw_vd  = '0; war_vd = '0;
       for (int unsigned v = 0; v < NRVREG; v++) begin
         automatic logic [4:0] off_vs1 = 5'(v) - spatz_req.vs1;  // wraps like vs + r in 5 bits
         automatic logic [4:0] off_vs2 = 5'(v) - spatz_req.vs2;

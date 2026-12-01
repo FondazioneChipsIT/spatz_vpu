@@ -1489,10 +1489,12 @@ module spatz_doublebw_vlsu
       vs2_elem_id_d = '0;
   end
 
-  // verilator lint_off LATCH
   always_comb begin
     for (int intf = 0; intf < NrInterfaces; intf++) begin
-      load_wbe[intf] = '0;
+      load_wbe[intf]   = '0;
+      vm_wbe[intf]     = '0;
+      store_strb[intf] = '0;
+      vm_strb[intf]    = '0;
 
       vrf_raddr_o[intf] = (state_q == VLSU_ReadingV0_t) ? ((intf == 0) ? {v0_t_vreg_addr_hi, v0_t_vreg_addr_lo} : '0) : {vs2_vreg_idx_addr[intf], vd_vreg_addr[intf]};
       vrf_re_o[intf]        = '0;
@@ -1833,7 +1835,6 @@ module spatz_doublebw_vlsu
       end
     end
   end
-  // verilator lint_on LATCH
 
   // Create memory requests
   for (genvar intf = 0; intf < NrInterfaces; intf++) begin : gen_mem_req_intf

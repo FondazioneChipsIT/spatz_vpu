@@ -644,24 +644,27 @@ module spatz_vfu
   vlen_t ord_idx_next;
   logic  ord_last, ord_need_word, ord_elem_active;
   elen_t ord_elem, ord_dst_mask;
+  // Destination SEW of the ordered reduction and element position inside the current word
+  vew_e  ord_dst_sew;
+  vlen_t ord_idx_in_word;
+  assign ord_dst_sew     = vew_e'(spatz_req.vtype.vsew + (spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2));
+  assign ord_idx_in_word = ord_idx_q & (vlen_t'(nr_elem_word) - 1);
 
   always_comb begin: proc_ordered_helpers
-    automatic vew_e dst_sew = vew_e'(spatz_req.vtype.vsew + (spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2));
-    automatic vlen_t idx_in_word = ord_idx_q & (vlen_t'(nr_elem_word) - 1);
-
+  
     ord_idx_next    = ord_idx_q + 1;
     ord_last        = (ord_idx_next >= spatz_req.vl);
     ord_need_word   = ((ord_idx_next & (vlen_t'(nr_elem_word) - 1)) == '0);
     ord_elem_active = spatz_req.op_arith.vm || reduction_operand_v0_t_q[ord_idx_q];
 
     unique case (spatz_req.vtype.vsew)
-      EW_8 :   ord_elem = elen_t'(ord_word_q[8*idx_in_word  +: 8 ]);
-      EW_16:   ord_elem = elen_t'(ord_word_q[16*idx_in_word +: 16]);
-      EW_32:   ord_elem = elen_t'(ord_word_q[32*idx_in_word +: 32]);
-      default: ord_elem = elen_t'(ord_word_q[64*idx_in_word +: 64]);
+      EW_8 :   ord_elem = elen_t'(ord_word_q[8*ord_idx_in_word  +: 8 ]);
+      EW_16:   ord_elem = elen_t'(ord_word_q[16*ord_idx_in_word +: 16]);
+      EW_32:   ord_elem = elen_t'(ord_word_q[32*ord_idx_in_word +: 32]);
+      default: ord_elem = elen_t'(ord_word_q[64*ord_idx_in_word +: 64]);
     endcase
 
-    unique case (dst_sew)
+    unique case (ord_dst_sew)
       EW_8 :   ord_dst_mask = elen_t'(8'hff);
       EW_16:   ord_dst_mask = elen_t'(16'hffff);
       EW_32:   ord_dst_mask = elen_t'(32'hffff_ffff);
