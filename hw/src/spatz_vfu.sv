@@ -543,6 +543,16 @@ module spatz_vfu
   `FF(reduction_q, reduction_d, '0)
   elen_t reduction_neutral_value;
 
+  vrf_data_t reduction_neutral_word;
+  always_comb begin
+    unique case (spatz_req.vtype.vsew)
+      EW_8 :   reduction_neutral_word = {N_FU*(ELEN/8 ){reduction_neutral_value[ 7:0]}};
+      EW_16:   reduction_neutral_word = {N_FU*(ELEN/16){reduction_neutral_value[15:0]}};
+      EW_32:   reduction_neutral_word = {N_FU*(ELEN/32){reduction_neutral_value[31:0]}};
+      default: reduction_neutral_word = {N_FU{reduction_neutral_value}};
+    endcase
+  end
+
   // Valid bytes in current VRF word
   logic [$clog2(MAXVL*8+1)-1:0] remaining_bytes;
   logic [$clog2(VRFWordBWidth+1)-1:0] valid_bytes_rd, valid_bytes_wr;
@@ -925,8 +935,18 @@ module spatz_vfu
     reduction_neutral_value = '0;
     if(spatz_req.op_arith.is_reduction == 1'b1) begin
       case(spatz_req.op)
-        VADD: // VREDSUM_VS, VFREDUSUM_VS, VFREDOSUM_VS
+        VADD: // VREDSUM_VS
           reduction_neutral_value = '0;
+        VFADD: // VFREDUSUM_VS
+          // FP sum neutral value: -0.0, except with RDN where it is +0.0.
+          // The sign is always the MSB: valid for FP64/32/16/16alt/8.
+          if (spatz_req.rm != fpnew_pkg::RDN)
+            unique case (spatz_req.vtype.vsew)
+              EW_8 :   reduction_neutral_value = elen_t'(8'h80);
+              EW_16:   reduction_neutral_value = elen_t'(16'h8000);
+              EW_32:   reduction_neutral_value = elen_t'(32'h8000_0000);
+              default: reduction_neutral_value = elen_t'(1) << (ELEN-1);
+            endcase
         VAND: // VREDAND_VS:
           reduction_neutral_value = '1;
         VOR, // VREDOR_VS,
@@ -1116,9 +1136,13 @@ module spatz_vfu
         // Initialize the reduction with scalar value
 
         if (spatz_req.op inside {VFADD, VADD, VXOR}) begin
-          reduction_scalar_data = spatz_req.vtype.vsew == EW_8  ? vrf_rdata_i[0][ 7:0] :
-                                  spatz_req.vtype.vsew == EW_16 ? vrf_rdata_i[0][15:0] :
-                                  spatz_req.vtype.vsew == EW_32 ? vrf_rdata_i[0][31:0] : vrf_rdata_i[0][63:0];
+          reduction_scalar_data = reduction_neutral_word;
+          unique case (spatz_req.vtype.vsew)
+            EW_8 :   reduction_scalar_data[ 7:0]     = vrf_rdata_i[0][ 7:0];
+            EW_16:   reduction_scalar_data[15:0]     = vrf_rdata_i[0][15:0];
+            EW_32:   reduction_scalar_data[31:0]     = vrf_rdata_i[0][31:0];
+            default: reduction_scalar_data[ELEN-1:0] = vrf_rdata_i[0][ELEN-1:0];
+          endcase
         end else if (spatz_req.op inside {VFMINMAX, VAND, VOR, VMAX, VMAXU, VMIN, VMINU}) begin
           reduction_scalar_data = spatz_req.vtype.vsew == EW_8  ? {32{vrf_rdata_i[0][ 7:0]}} :
                                   spatz_req.vtype.vsew == EW_16 ? {16{vrf_rdata_i[0][15:0]}} :
@@ -1185,8 +1209,8 @@ module spatz_vfu
         `ifdef MEMPOOL_SPATZ
           reduction_d = '0;
         `else
-          // Maintain the input operand or set to '0 for the inputs until valid results arrive
-          reduction_d[0] = result_valid ? result : spatz_req.op inside {VFMINMAX, VAND, VOR, VMAX, VMAXU, VMIN, VMINU} ? reduction_q[0] : '0;
+          // Maintain the input operand or set to the neutral value for the inputs until valid results arrive
+          reduction_d[0] = result_valid ? result : spatz_req.op inside {VFMINMAX, VAND, VOR, VMAX, VMAXU, VMIN, VMINU} ? reduction_q[0] : reduction_neutral_word;
           if ((N_IPU>0) && ~is_fpu_insn) begin
             // If IPU is used and if the DLEN < VRF word size, select the chunk
             reduction_d[1] = (VRFWordWidth==N_IPU*ELEN) ? $unsigned(reduction_vector_data) :
