@@ -454,7 +454,7 @@ module spatz_vfu
       endcase
 
     // Finished the execution!
-    if (spatz_req_valid && ((vl_d >= spatz_req.vl && !spatz_req.op_arith.is_reduction) || reduction_done || last_divsqrt)) begin
+    if (spatz_req_valid && ((vl_d >= spatz_req.vl && (!spatz_req.op_arith.is_reduction || spatz_req.vl == '0)) || reduction_done || last_divsqrt)) begin
       if(divsqrt_shared_active) begin
           last_request            = 1'b1;
         if(result_tag.last)begin
@@ -1272,7 +1272,7 @@ module spatz_vfu
         reduction_pointer_d = '0;
 
         // Do we have a new reduction instruction?
-        if (spatz_req_valid && !running_q[spatz_req.id] && spatz_req.op_arith.is_reduction)
+        if (spatz_req_valid && !running_q[spatz_req.id] && spatz_req.op_arith.is_reduction && spatz_req.vl != '0)
            reduction_state_d = (!spatz_req.op_arith.vm) ? Reduction_Read_V0_t : !vfu_drained ? Reduction_Wait : Reduction_Init;
       end
 
