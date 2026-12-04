@@ -705,10 +705,46 @@ module spatz_vfu
       tail_mask[b*8 +: 8] = (b < valid_bytes_rd) ? 8'hFF : 8'h00;
   end: proc_tail_mask
 
+  // Tail mask per read port (0: vs2, 1: vs1, 2: vd). By default every port
+  // uses the common mask above.
+  vrf_data_t [2:0] port_tail_mask;
+
+  // Narrow-operand tail mask: for operands read on two passes (widened
+  // vs1/vs2, narrow vs1 of .wv), counted from the start of the source word
+  logic                                 narrow_is_widening;
+  logic                                 narrow_upper_pass;
+  vlen_t                                narrow_word_base;
+  vlen_t                                narrow_rem_el;
+  logic [$clog2(MAXVL*8+1)-1:0]         narrow_rem_b;
+  logic [$clog2(VRFWordBWidth+1)-1:0]   narrow_valid_b;
+  vrf_data_t                            narrow_mask;
+
+  always_comb begin: proc_port_tail_mask
+    narrow_is_widening = spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2;
+    narrow_upper_pass  = narrow_is_widening ? widening_upper_q : narrowing_upper_q;
+    // vl_q at the first pass over this source word
+    narrow_word_base   = narrow_upper_pass ? vlen_t'(vl_q - nr_elem_word) : vl_q;
+    // Source elements left from the start of this word (vl is doubled for widening)
+    narrow_rem_el      = (narrow_word_base < spatz_req.vl) ?
+                         (narrow_is_widening ? vlen_t'((spatz_req.vl - narrow_word_base) >> 1)
+                                             : vlen_t'(spatz_req.vl - narrow_word_base)) : '0;
+    narrow_rem_b       = narrow_rem_el << spatz_req.vtype.vsew;
+    narrow_valid_b     = (narrow_rem_b >= VRFWordBWidth) ? ($bits(narrow_valid_b))'(VRFWordBWidth)
+                                                         : narrow_rem_b[$bits(narrow_valid_b)-1:0];
+    for (int b = 0; b < VRFWordBWidth; b++)
+      narrow_mask[b*8 +: 8] = (b < narrow_valid_b) ? 8'hFF : 8'h00;
+
+    port_tail_mask = {3{tail_mask}};
+    if (!spatz_req.op_arith.is_reduction) begin
+      if (spatz_req.op_arith.widen_vs2)               port_tail_mask[0] = narrow_mask;
+      if (spatz_req.op_arith.widen_vs1 || narrow_vs1) port_tail_mask[1] = narrow_mask;
+    end
+  end: proc_port_tail_mask
+
   // apply mask to read data
   vrf_data_t [2:0] vrf_rdata_masked;
   for (genvar i = 0; i < 3; i++) begin: gen_data_mask
-    assign vrf_rdata_masked[i] = vrf_rdata_i[i] & tail_mask;
+    assign vrf_rdata_masked[i] = vrf_rdata_i[i] & port_tail_mask[i];
   end: gen_data_mask
 
   // Operands and result signals
