@@ -699,7 +699,7 @@ module spatz_controller
 `endif
 
     // Initialize the scoreboard metadata if we have a new instruction issued.
-    if (spatz_req_valid && spatz_req.ex_unit != CON && (issue_vl_nz || spatz_req.op_arith.is_reduction)) begin
+    if (spatz_req_valid && spatz_req.ex_unit != CON && issue_vl_nz) begin
 `ifdef VENTAGLIO
       // VTL forward extension
       vtl_table_d[spatz_req.id] = '{use_vtl: 1'b0, write: '0, read: '0}; // init a table entry
@@ -1043,8 +1043,7 @@ module spatz_controller
 
     // New instruction!
     // A vl=0 op retires with no response, so tracking it would never clear
-    if (spatz_req_valid && spatz_req.ex_unit != CON &&
-        (issue_vl_nz || spatz_req.op_arith.is_reduction))
+    if (spatz_req_valid && spatz_req.ex_unit != CON && issue_vl_nz)
       running_insn_d[next_insn_id] = 1'b1;
 
     // Finished a instruction
