@@ -97,6 +97,8 @@ module spatz_decoder
     automatic vreg_t f_vd  = decoder_req_i.instr[11:7];
     automatic vreg_t f_vs1 = decoder_req_i.instr[19:15];
     automatic vreg_t f_vs2 = decoder_req_i.instr[24:20];
+    automatic opcodev_func3_e f3 = opcodev_func3_e'(decoder_req_i.instr[14:12]);
+    automatic logic [5:0]     f6 = decoder_req_i.instr[31:26];
     // log2(LMUL), negative for fractional LMUL
     automatic logic signed [3:0] l2 = $signed({decoder_req_i.vtype.vlmul[2], decoder_req_i.vtype.vlmul});
 
@@ -106,7 +108,10 @@ module spatz_decoder
     rg_vs2_mis_l  = misaligned(f_vs2, l2);
     rg_vs2_mis_2l = misaligned(f_vs2, l2 + 4'sd1);
     rg_vs1_mis_l  = misaligned(f_vs1, l2);
-    rg_vs1_vv     = opcodev_func3_e'(decoder_req_i.instr[14:12]) inside {OPIVV, OPMVV, OPFVV};
+    // vs1 field names a vector register: a .vv form that is not a unary encoding
+    rg_vs1_vv     = (f3 == OPIVV) ||
+                    (f3 == OPMVV && !(f6 inside {6'b010000, 6'b010010, 6'b010100})) ||
+                    (f3 == OPFVV && !(f6 inside {6'b010000, 6'b010010, 6'b010011}));
     rg_v0_ovl     = !decoder_req_i.instr[25] && (f_vd == '0);
   end : reg_group_pre_check
 
@@ -2615,8 +2620,7 @@ module spatz_decoder
           illegal_instr = 1'b1;
         // vs1: only in .vv forms where it is used; one register for reductions
         // (the scalar operand) and vcompress (the mask)
-        if (rg_vs1_vv && spatz_req.use_vs1 && !(mask_ops || is_red || spatz_req.op == VCOMPRESS) &&
-            rg_vs1_mis_l)
+        if (rg_vs1_vv && !(mask_ops || is_red || spatz_req.op == VCOMPRESS) && rg_vs1_mis_l)
           illegal_instr = 1'b1;
         // Masked op writing v0. Uses the raw vm bit: vadc/vsbc/vmerge encode vm = 0,
         // but the decoder forces op_arith.vm = 1 for them.
