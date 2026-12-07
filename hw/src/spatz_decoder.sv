@@ -48,6 +48,12 @@ module spatz_decoder
     return (r & low_mask) != '0;
   endfunction
 
+  // Register r lies inside the (aligned) group of 2^l2 registers starting at base
+  function automatic logic in_group(vreg_t r, vreg_t base, logic signed [3:0] l2);
+    automatic vreg_t hi_mask = (l2 > 0) ? ~vreg_t'((vreg_t'(1) << 3'(l2)) - 1) : '1;
+    return (r & hi_mask) == (base & hi_mask);
+  endfunction
+
   // EMUL / NFIELDS / vd legality, from raw instruction bits and vtype only (runs parallel to the decode)
   logic signed [4:0] ls_lmul_l2;       // log2(LMUL)
   logic signed [4:0] ls_e_emul_l2;     // log2(EEW/SEW * LMUL): index EMUL if indexed, data EMUL otherwise
@@ -138,6 +144,10 @@ module spatz_decoder
   logic rg_vs1_mis_l;                               // vs1 at LMUL
   logic rg_vs1_vv;                                  // vs1 field names a vector register (.vv form)
   logic rg_v0_ovl;                                  // masked, with vd = v0
+  logic rg_vd_eq_vs2, rg_vd_eq_vs1;                 // vd field equals the vs2 / vs1 field
+  logic rg_vd_in_vs2_hi_2l;                         // vd in the upper part of a 2*LMUL vs2 group
+  logic rg_vd_in_vs2_hi_l, rg_vd_in_vs1_hi_l;       // vd in a non-lowest register of an LMUL vs2 / vs1 group
+  logic rg_vs1_in_vd_l;                             // vs1 inside the LMUL vd group
   always_comb begin : reg_group_pre_check
     automatic vreg_t f_vd  = decoder_req_i.instr[11:7];
     automatic vreg_t f_vs1 = decoder_req_i.instr[19:15];
@@ -158,6 +168,14 @@ module spatz_decoder
                     (f3 == OPMVV && !(f6 inside {6'b010000, 6'b010010, 6'b010100})) ||
                     (f3 == OPFVV && !(f6 inside {6'b010000, 6'b010010, 6'b010011}));
     rg_v0_ovl     = !decoder_req_i.instr[25] && (f_vd == '0);
+    
+    // Overlap candidates (RVV 1.0 section 5.2); groups are aligned or already illegal
+    rg_vd_eq_vs2       = (f_vd == f_vs2);
+    rg_vd_eq_vs1       = (f_vd == f_vs1);
+    rg_vd_in_vs2_hi_2l = in_group(f_vd, f_vs2, l2 + 4'sd1) && !rg_vd_eq_vs2;
+    rg_vd_in_vs2_hi_l  = in_group(f_vd, f_vs2, l2)         && !rg_vd_eq_vs2;
+    rg_vd_in_vs1_hi_l  = in_group(f_vd, f_vs1, l2)         && !rg_vd_eq_vs1;
+    rg_vs1_in_vd_l     = in_group(f_vs1, f_vd, l2);
   end : reg_group_pre_check
 
   // Effective scalar rounding mode (RISC-V F: static rm overrides frm, DYN selects frm)
@@ -1245,9 +1263,6 @@ module spatz_decoder
               spatz_req.use_vs1     = !arith_vm;
               spatz_req.vs1         = '0;
               spatz_req.vd_is_src   = !arith_vm;
-              // Reserved: vd overlapping vs2, or v0 when masked
-              if (arith_d == arith_s2 || (!arith_vm && arith_d == '0))
-                illegal_instr = 1'b1;
             end
 
             riscv_instr::VMV1R_V,
@@ -2659,6 +2674,20 @@ module spatz_decoder
         // but the decoder forces op_arith.vm = 1 for them.
         if (rg_v0_ovl && spatz_req.use_vd && !mask_res && !is_red)
           illegal_instr = 1'b1;
+
+        // Overlap of vd with a source of a different EEW:
+        // a narrower source only in the highest part of vd (and source EMUL >= 1),
+        // a narrower vd only in the lowest part of the source
+        if (widening && !wide_vs2 && rg_vd_eq_vs2)                        illegal_instr = 1'b1;
+        if (widening && rg_vs1_vv && rg_vd_eq_vs1)                        illegal_instr = 1'b1;
+        if (is_vext && rg_vd_eq_vs2)                                      illegal_instr = 1'b1;
+        if (spatz_req.op_arith.is_narrowing && rg_vd_in_vs2_hi_2l)        illegal_instr = 1'b1;
+        if (mask_res && (rg_vd_in_vs2_hi_l || (rg_vs1_vv && rg_vd_in_vs1_hi_l)))
+          illegal_instr = 1'b1;
+        // vd must not overlap the source at all
+        if (spatz_req.op == VSLIDEUP && !spatz_req.op_sld.vmv && rg_vd_eq_vs2) illegal_instr = 1'b1;
+        if (spatz_req.op == VCOMPRESS && (rg_vd_eq_vs2 || rg_vs1_in_vd_l))     illegal_instr = 1'b1;
+        if (spatz_req.op inside {VMSBF, VMSIF, VMSOF} && rg_vd_eq_vs2)          illegal_instr = 1'b1;
       end
 
       // Add correct reset_vstart value
