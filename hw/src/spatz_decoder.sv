@@ -41,50 +41,95 @@ module spatz_decoder
   /////////////
   // Decoder //
   /////////////
-
-  // EMUL / NFIELDS / vd legality, from raw instruction bits and vtype only (runs parallel to the decode)
-  logic emul_illegal_cand;
-  always_comb begin : emul_pre_check
-    automatic logic signed [4:0] sew_l  = $signed(5'(decoder_req_i.vtype.vsew));
-    automatic logic signed [4:0] eew_l  = $signed({3'b000, decoder_req_i.instr[13:12]});
-    automatic logic signed [4:0] lmul_l;
-    automatic logic signed [4:0] e_eew, data_emul_l;
-    automatic logic        [1:0] emul_pos;
-    automatic logic        [3:0] nfields = {1'b0, decoder_req_i.instr[31:29]} + 4'd1;
-    automatic logic        [6:0] regs_tot;
-    automatic logic        [4:0] vd_idx  = decoder_req_i.instr[11:7];
-    automatic logic              indexed = decoder_req_i.instr[26];
-
-    unique case (decoder_req_i.vtype.vlmul)
-      LMUL_F8: lmul_l = -5'sd3;
-      LMUL_F4: lmul_l = -5'sd2;
-      LMUL_F2: lmul_l = -5'sd1;
-      LMUL_2:  lmul_l =  5'sd1;
-      LMUL_4:  lmul_l =  5'sd2;
-      LMUL_8:  lmul_l =  5'sd3;
-      default: lmul_l =  5'sd0;
-    endcase
-
-    e_eew       = lmul_l + eew_l - sew_l;       // index EMUL for indexed ops, data EMUL otherwise
-    data_emul_l = indexed ? lmul_l : e_eew;
-
-    emul_illegal_cand = 1'b0;
-    if (indexed && (e_eew < -5'sd3 || e_eew > 5'sd3))       emul_illegal_cand = 1'b1;
-    if (data_emul_l < -5'sd3 || data_emul_l > 5'sd3)         emul_illegal_cand = 1'b1;
-    if ((data_emul_l == 5'sd1 &&  decoder_req_i.instr[31])   ||
-        (data_emul_l == 5'sd2 && |decoder_req_i.instr[31:30]) ||
-        (data_emul_l == 5'sd3))                              emul_illegal_cand = 1'b1;
-
-    emul_pos = (data_emul_l > 5'sd0) ? data_emul_l[1:0] : 2'd0;
-    regs_tot = 7'(nfields) << emul_pos;
-    if ((7'(vd_idx) + regs_tot) > 7'd32) emul_illegal_cand = 1'b1;
-  end
-
+  
   // A register group of 2^l2 registers must start at a multiple of 2^l2
   function automatic logic misaligned(vreg_t r, logic signed [3:0] l2);
     automatic vreg_t low_mask = (l2 > 0) ? vreg_t'((vreg_t'(1) << 3'(l2)) - 1) : '0;
     return (r & low_mask) != '0;
   endfunction
+
+  // EMUL / NFIELDS / vd legality, from raw instruction bits and vtype only (runs parallel to the decode)
+  logic signed [4:0] ls_lmul_l2;       // log2(LMUL)
+  logic signed [4:0] ls_e_emul_l2;     // log2(EEW/SEW * LMUL): index EMUL if indexed, data EMUL otherwise
+  logic signed [4:0] ls_data_emul_l2;  // log2(data EMUL): LMUL if indexed
+  logic        [1:0] ls_data_pos;      // log2(registers per data group), fractional EMUL = 1 register
+  logic        [1:0] ls_idx_pos;       // log2(registers in the index group), fractional EMUL = 1 register
+  logic        [6:0] ls_data_regs;     // registers per data group
+  logic        [6:0] ls_idx_regs;      // registers in the index group
+  logic        [6:0] ls_regs_tot;      // NFIELDS * registers per data group
+  logic signed [3:0] ls_whole_l2;      // log2(NREG) of a whole-register access
+  logic              ls_ovl;           // indexed: vd group and index group overlap
+  logic              ls_ovl_ok;        // indexed: that overlap is one RVV 1.0 allows
+
+  logic emul_illegal_cand;             // EMUL out of range, NFIELDS * EMUL > 8, or past v31
+  logic ls_data_mis;                   // vd/vs3 not aligned to the data EMUL
+  logic ls_idx_mis;                    // index vs2 not aligned to the index EMUL
+  logic ls_whole_mis;                  // vl<n>re/vs<n>r: vd not a multiple of n
+  logic ls_v0_ovl;                     // masked, with vd = v0
+  logic ls_idx_ovl;                    // indexed: vd overlaps vs2 in a way RVV 1.0 section 5.2 reserves
+  logic ls_seg_ovl;                    // indexed segment: a destination field group overlaps the index group
+
+  always_comb begin : emul_pre_check
+    automatic logic signed [4:0] sew_l   = $signed(5'(decoder_req_i.vtype.vsew));
+    automatic logic signed [4:0] eew_l   = $signed({3'b000, decoder_req_i.instr[13:12]});
+    automatic logic        [3:0] nfields = {1'b0, decoder_req_i.instr[31:29]} + 4'd1;
+    automatic logic        [2:0] nf_raw  = decoder_req_i.instr[31:29];
+    automatic logic        [4:0] vd_idx  = decoder_req_i.instr[11:7];
+    automatic logic        [4:0] vs2_idx = decoder_req_i.instr[24:20];
+    automatic logic              indexed = decoder_req_i.instr[26];
+
+    unique case (decoder_req_i.vtype.vlmul)
+      LMUL_F8: ls_lmul_l2 = -5'sd3;
+      LMUL_F4: ls_lmul_l2 = -5'sd2;
+      LMUL_F2: ls_lmul_l2 = -5'sd1;
+      LMUL_2:  ls_lmul_l2 =  5'sd1;
+      LMUL_4:  ls_lmul_l2 =  5'sd2;
+      LMUL_8:  ls_lmul_l2 =  5'sd3;
+      default: ls_lmul_l2 =  5'sd0;
+    endcase
+
+    ls_e_emul_l2    = ls_lmul_l2 + eew_l - sew_l;
+    ls_data_emul_l2 = indexed ? ls_lmul_l2 : ls_e_emul_l2;
+
+    // Group sizes (fractional EMUL still occupies one register)
+    ls_data_pos  = (ls_data_emul_l2 > 5'sd0) ? ls_data_emul_l2[1:0] : 2'd0;
+    ls_idx_pos   = (ls_e_emul_l2    > 5'sd0) ? ls_e_emul_l2[1:0]    : 2'd0;
+    ls_data_regs = 7'd1 << ls_data_pos;
+    ls_idx_regs  = 7'd1 << ls_idx_pos;
+    ls_regs_tot  = 7'(nfields) << ls_data_pos;
+
+    // EMUL range, NFIELDS * EMUL <= 8, and the last field group within v31
+    emul_illegal_cand = 1'b0;
+    if (indexed && (ls_e_emul_l2 < -5'sd3 || ls_e_emul_l2 > 5'sd3)) emul_illegal_cand = 1'b1;
+    if (ls_data_emul_l2 < -5'sd3 || ls_data_emul_l2 > 5'sd3)         emul_illegal_cand = 1'b1;
+    if ((ls_data_emul_l2 == 5'sd1 &&  decoder_req_i.instr[31])    ||
+        (ls_data_emul_l2 == 5'sd2 && |decoder_req_i.instr[31:30]) ||
+        (ls_data_emul_l2 == 5'sd3 && |decoder_req_i.instr[31:29]))  emul_illegal_cand = 1'b1;
+    if ((7'(vd_idx) + ls_regs_tot) > 7'd32)                          emul_illegal_cand = 1'b1;
+
+    // Group alignment: data (vd/vs3), index (vs2), and whole-register (NREG = nf + 1)
+    ls_whole_l2  = (nf_raw == 3'd7) ? 4'sd3 : (nf_raw == 3'd3) ? 4'sd2 :
+                   (nf_raw == 3'd1) ? 4'sd1 : 4'sd0;
+    ls_data_mis  = misaligned(vd_idx, 4'(ls_data_emul_l2));
+    ls_idx_mis   = indexed && misaligned(vs2_idx, 4'(ls_e_emul_l2));
+    ls_whole_mis = misaligned(vd_idx, ls_whole_l2);
+
+    // Masked load writing v0
+    ls_v0_ovl    = !decoder_req_i.instr[25] && (vd_idx == '0);
+
+    // Indexed: destination EEW = SEW, source (index) EEW = EEW. Overlap is only allowed
+    // for equal EEW, in the highest part of vd if the index is narrower (and its EMUL
+    // >= 1), or in the lowest part of vs2 if the index is wider.
+    ls_ovl     = (7'(vd_idx) < 7'(vs2_idx) + ls_idx_regs) && (7'(vs2_idx) < 7'(vd_idx) + ls_data_regs);
+    ls_ovl_ok  = (sew_l == eew_l) ||
+                 ((sew_l > eew_l) && (ls_e_emul_l2 >= 5'sd0) &&
+                  (7'(vs2_idx) + ls_idx_regs == 7'(vd_idx) + ls_data_regs)) ||
+                 ((sew_l < eew_l) && (vd_idx == vs2_idx));
+    ls_idx_ovl = indexed && ls_ovl && !ls_ovl_ok;
+    // Indexed segment: any overlap between the field groups and the index group is reserved
+    ls_seg_ovl = indexed && (7'(vd_idx) < 7'(vs2_idx) + ls_idx_regs) &&
+                            (7'(vs2_idx) < 7'(vd_idx) + ls_regs_tot);
+  end : emul_pre_check
 
   // Register-group alignment and v0-overlap candidates, from raw instruction bits
   // and vtype only. The decode only selects which candidate applies to each operand.
@@ -279,7 +324,6 @@ module spatz_decoder
                                                       ls_nf == 3'd3 ? LMUL_4 :
                                                       ls_nf == 3'd1 ? LMUL_2 : LMUL_1);
 
-
               if (!(ls_nf inside {3'd0, 3'd1, 3'd3, 3'd7})) illegal_instr = 1'b1;
             end
 
@@ -355,30 +399,6 @@ module spatz_decoder
               // This is an indexed operation
               spatz_req.op_mem.ew  = spatz_req.vtype.vsew;
               spatz_req.vtype.vsew = decoder_req_i.vtype.vsew;
-
-              // Indexed segment load: the destination groups must not overlap the index group (reserved encoding)
-              if (ls_nf != 3'd0) begin
-                automatic logic signed [3:0] lmul_l2, iemul_l2;
-                automatic logic        [3:0] data_regs, idx_regs;
-                automatic logic        [6:0] vd_end, vs2_end;
-
-                // log2(LMUL): vlmul is already signed log2 (F8=-3 ... 8=3)
-                lmul_l2   = $signed({decoder_req_i.vtype.vlmul[2], decoder_req_i.vtype.vlmul});
-                // log2(index EMUL) = log2(LMUL) + log2(index EEW) - log2(SEW)
-                iemul_l2  = lmul_l2 + $signed({2'b00, spatz_req.op_mem.ew}) - $signed({2'b00, decoder_req_i.vtype.vsew});
-
-                // Registers occupied (fractional EMUL still occupies one register)
-                data_regs = (lmul_l2  > 0) ? (4'd1 << lmul_l2)  : 4'd1;  // data EMUL = LMUL for indexed
-                idx_regs  = (iemul_l2 > 0) ? (4'd1 << iemul_l2) : 4'd1;
-
-                vd_end    = 7'(ls_vd) + 7'(({1'b0, ls_nf} + 4'd1) * data_regs);  // vd .. vd + NFIELDS*EMUL - 1
-                vs2_end   = 7'(ls_s2) + 7'(idx_regs);                            // vs2 .. vs2 + idx EMUL - 1
-
-                // Two intervals [a, a_end) and [b, b_end) overlap iff a < b_end && b < a_end
-                if ((7'(ls_vd) < vs2_end) && (7'(ls_s2) < vd_end))
-                  illegal_instr = 1'b1;
-              end
-
             end
 
             riscv_instr::VSE8_V,
@@ -2559,9 +2579,22 @@ module spatz_decoder
         default: illegal_instr = 1'b1;
       endcase // Opcodes
 
-      // Check EMUL / NFIELDS legality for loads and stores (pre-computed in emul_pre_check)
-      if (spatz_req.ex_unit == LSU && (spatz_req.nf != 0) && emul_illegal_cand)
-        illegal_instr = 1'b1;
+      // Reserved load/store encodings: EMUL out of range, NFIELDS * EMUL > 8 or past v31,
+      // groups not aligned to their EMUL, a masked load into v0, groups not aligned to
+      // their EMUL, a masked load into v0, and an indexed load whose destination
+      // overlaps the index group in a reserved way.
+      // VLRE/VSR take their size from the nf field (NREG - 1, not NFIELDS) and
+      // VLM/VSM always use one register, so the EMUL checks do not apply to them.
+      // VLX is Ventaglio's custom indexed load.
+      if (spatz_req.ex_unit == LSU && spatz_req.op != VLX) begin
+        if (spatz_req.op inside {VLRE, VSR}) begin
+          if (ls_whole_mis) illegal_instr = 1'b1;
+        end else if (!(spatz_req.op inside {VLM, VSM})) begin
+          if (emul_illegal_cand || ls_data_mis || ls_idx_mis)                        illegal_instr = 1'b1;
+          if (spatz_req.op_mem.is_load && ls_v0_ovl)                                 illegal_instr = 1'b1;
+          if (spatz_req.op == VLXE && (spatz_req.nf == 0 ? ls_idx_ovl : ls_seg_ovl)) illegal_instr = 1'b1;
+        end
+      end
 
       // vtype.vill set: every instruction that depends on vtype is illegal
       if (decoder_req_i.vtype.vill &&
