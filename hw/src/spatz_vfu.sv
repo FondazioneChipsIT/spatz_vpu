@@ -2167,7 +2167,7 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
 
       // Store results
       int_ipu_result_ready = '0;
-      if (&int_ipu_result_valid) begin
+      if (&int_ipu_result_valid && (!(&(ipu_result_valid_q | ~pending_results)) || result_ready)) begin
         ipu_result_d[ipu_result_pnt_q*ELEN*N_IPU +: ELEN*N_IPU]         = int_ipu_result;
         ipu_result_valid_d[ipu_result_pnt_q*ELENB*N_IPU +: ELENB*N_IPU] = int_ipu_result_valid;
         ipu_saturated_d[ipu_result_pnt_q*ELENB*N_IPU +: ELENB*N_IPU]    = int_ipu_saturated;
