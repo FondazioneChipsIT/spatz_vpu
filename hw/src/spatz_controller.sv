@@ -427,6 +427,22 @@ module spatz_controller
   logic [NrParallelInstructions-1:0][4:0] vd_base_q, vd_base_d;
   `FF(vd_base_q, vd_base_d, '0)
 
+  // Read groups of every in-flight instruction to stop a WAR writer
+  // from chaining when it starts past the base of a group being read
+  logic [NrParallelInstructions-1:0][4:0] vs1_base_q, vs1_base_d, vs2_base_q, vs2_base_d;
+  logic [NrParallelInstructions-1:0][4:0] vs1_rspan_q, vs1_rspan_d, vs2_rspan_q, vs2_rspan_d, vd_rspan_q, vd_rspan_d;
+  `FF(vs1_base_q,  vs1_base_d,  '0)
+  `FF(vs2_base_q,  vs2_base_d,  '0)
+  `FF(vs1_rspan_q, vs1_rspan_d, '0)
+  `FF(vs2_rspan_q, vs2_rspan_d, '0)
+  `FF(vd_rspan_q,  vd_rspan_d,  '0)
+
+  // Is register r inside the group [base, base+span), past its base?
+  function automatic logic in_group_tail(logic [4:0] r, logic [4:0] base, logic [4:0] span);
+    automatic logic [4:0] off = r - base;
+    return (off != '0) && (off < span);
+  endfunction
+
   always_comb begin : scoreboard
 
     // Local variables for calculating register spans
@@ -441,6 +457,8 @@ module spatz_controller
     logic [NRVREG-1:0]                 span_vs2, span_vs1, span_vd;
     logic [NrParallelInstructions-1:0] raw_vs2, raw_vs1, raw_vd, war_vd;
     logic [NrParallelInstructions-1:0] nochain_vs2, nochain_vs1, nochain_vd;
+    logic [NrParallelInstructions-1:0] retiring;
+    logic [NrParallelInstructions-1:0] nochain_war;
 
     // Maintain state
     read_table_d             = read_table_q;
@@ -449,14 +467,20 @@ module spatz_controller
     narrow_wide_d            = narrow_wide_q;
     seg_writer_d             = seg_writer_q;
     vd_base_d                = vd_base_q;
+    vs1_base_d               = vs1_base_q;
+    vs2_base_d               = vs2_base_q;
+    vs1_rspan_d              = vs1_rspan_q;
+    vs2_rspan_d              = vs2_rspan_q;
+    vd_rspan_d               = vd_rspan_q;
     wrote_result_narrowing_d = wrote_result_narrowing_q;
-
-    // Hazard scratch values: only meaningful for a new instruction, zero otherwise
-    span_vs1    = '0; span_vs2    = '0; span_vd    = '0;
-    raw_vs1     = '0; raw_vs2     = '0; raw_vd     = '0; war_vd = '0;
-    nochain_vs1 = '0; nochain_vs2 = '0; nochain_vd = '0;
-
+    // The issue-side hazard check reads the *_table_q state and drops these IDs
+    // at the end, so the responses stay off the deep hazard logic
+    retiring = '0;
+    if (vfu_rsp_valid_i)   retiring[vfu_rsp_i.id]   = 1'b1;
+    if (vlsu_rsp_valid_i)  retiring[vlsu_rsp_i.id]  = 1'b1;
+    if (vsldu_rsp_valid_i) retiring[vsldu_rsp_i.id] = 1'b1;
 `ifdef VENTAGLIO
+    if (vtl_rsp_valid_i)   retiring[vtl_rsp_i.id]   = 1'b1;
     vtl_table_d              = vtl_table_q;
     sb_vtl_redirect_read_o    = '0;
     sb_vtl_redirect_write_o   = '0;
@@ -752,22 +776,38 @@ module spatz_controller
         span_vs2[v] = (off_vs2 < vs2_span);
         span_vd[v]  = (off_vd  < vd_span);
         for (int unsigned i = 0; i < NrParallelInstructions; i++) begin
-          automatic logic wr = write_table_d[v].valid && (write_table_d[v].id == i);
+          automatic logic wr = write_table_q[v].valid && (write_table_q[v].id == i);
           raw_vs1[i] |= span_vs1[v] && wr;
           raw_vs2[i] |= span_vs2[v] && wr;
           raw_vd[i]  |= span_vd[v]  && wr;   // RAW for vd_is_src, WAW for use_vd
         end
-        if (span_vd[v]) war_vd |= read_table_d[v];
+        if (span_vd[v]) war_vd |= read_table_q[v];
       end
+
       // A consumer starting on a non-base register of a producer's group must not chain
       for (int unsigned i = 0; i < NrParallelInstructions; i++) begin
-        nochain_vs1[i] = write_table_d[spatz_req.vs1].valid && (write_table_d[spatz_req.vs1].id == i)
+        nochain_vs1[i] = write_table_q[spatz_req.vs1].valid && (write_table_q[spatz_req.vs1].id == i)
                          && (vd_base_q[i] != spatz_req.vs1);
-        nochain_vs2[i] = write_table_d[spatz_req.vs2].valid && (write_table_d[spatz_req.vs2].id == i)
+        nochain_vs2[i] = write_table_q[spatz_req.vs2].valid && (write_table_q[spatz_req.vs2].id == i)
                          && (vd_base_q[i] != spatz_req.vs2);
-        nochain_vd[i]  = write_table_d[spatz_req.vd].valid  && (write_table_d[spatz_req.vd].id  == i)
+        nochain_vd[i]  = write_table_q[spatz_req.vd].valid  && (write_table_q[spatz_req.vd].id  == i)
                          && (vd_base_q[i] != spatz_req.vd);
+        // WAR: a writer starting inside a reader's group, past its base,
+        // would overtake the reader, which reaches that register only later
+        nochain_war[i] = in_group_tail(spatz_req.vd, vs1_base_q[i], vs1_rspan_q[i])
+                      || in_group_tail(spatz_req.vd, vs2_base_q[i], vs2_rspan_q[i])
+                      || in_group_tail(spatz_req.vd, vd_base_q[i],  vd_rspan_q[i]);
       end
+
+      // Instructions retiring this cycle no longer constrain anyone
+      raw_vs1     &= ~retiring;
+      raw_vs2     &= ~retiring;
+      raw_vd      &= ~retiring;
+      war_vd      &= ~retiring;
+      nochain_vs1 &= ~retiring;
+      nochain_vs2 &= ~retiring;
+      nochain_vd  &= ~retiring;
+      nochain_war &= ~retiring;
 
       // RAW hazard
       if (spatz_req.use_vs2) begin
@@ -790,23 +830,32 @@ module spatz_controller
       end
       // tackling v0 RAW hazard
       if (!spatz_req.op_arith.vm || spatz_req.op_arith.use_carry_borrow_in) begin
-        scoreboard_d[spatz_req.id].deps[write_table_d[0].id] |= write_table_d[0].valid;
+        if (write_table_q[0].valid && !retiring[write_table_q[0].id])
+          scoreboard_d[spatz_req.id].deps[write_table_q[0].id] = 1'b1;
         read_table_d[0][spatz_req.id] = 1'b1;
       end
 
 `ifdef VENTAGLIO
       // RAW hazard on the explicit index vreg used by vfxmacc.vrf
       if (spatz_req.op_vtl.use_vtl) begin
-        scoreboard_d[spatz_req.id].deps[write_table_d[spatz_req.op_vtl.idx_vreg].id] |=
-            write_table_d[spatz_req.op_vtl.idx_vreg].valid;
+        if (write_table_q[spatz_req.op_vtl.idx_vreg].valid && !retiring[write_table_q[spatz_req.op_vtl.idx_vreg].id])
+          scoreboard_d[spatz_req.id].deps[write_table_q[spatz_req.op_vtl.idx_vreg].id] = 1'b1;
         read_table_d[spatz_req.op_vtl.idx_vreg][spatz_req.id] = 1'b1;
       end
 `endif
 
+      // Record this instruction's read groups and vd base for later WAR/RAW chaining checks
+      vd_base_d[spatz_req.id]   = spatz_req.vd;
+      vs1_base_d[spatz_req.id]  = spatz_req.vs1;
+      vs2_base_d[spatz_req.id]  = spatz_req.vs2;
+      vs1_rspan_d[spatz_req.id] = spatz_req.use_vs1   ? 5'(vs1_span) : '0;
+      vs2_rspan_d[spatz_req.id] = spatz_req.use_vs2   ? 5'(vs2_span) : '0;
+      vd_rspan_d[spatz_req.id]  = spatz_req.vd_is_src ? 5'(vd_span)  : '0;
+
       // WAW and WAR hazards
       if (spatz_req.use_vd) begin
-        vd_base_d[spatz_req.id] = spatz_req.vd;
-        scoreboard_d[spatz_req.id].deps |= raw_vd | war_vd;
+        scoreboard_d[spatz_req.id].deps         |= raw_vd | war_vd;
+        scoreboard_d[spatz_req.id].nochain_deps |= nochain_war;
         for (int unsigned v = 0; v < NRVREG; v++)
           if (span_vd[v]) write_table_d[v] = {spatz_req.id, 1'b1};
         if (spatz_req.op inside {VLX}) begin
