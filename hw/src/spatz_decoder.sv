@@ -107,6 +107,10 @@ module spatz_decoder
         riscv_instr::VLE16_V,
         riscv_instr::VLE32_V,
         riscv_instr::VLE64_V,
+        riscv_instr::VLE8FF_V,
+        riscv_instr::VLE16FF_V,
+        riscv_instr::VLE32FF_V,
+        riscv_instr::VLE64FF_V,
         riscv_instr::VL1RE8_V,
         riscv_instr::VL1RE16_V,
         riscv_instr::VL1RE32_V,
@@ -191,7 +195,11 @@ module spatz_decoder
             riscv_instr::VLE8_V,
             riscv_instr::VLE16_V,
             riscv_instr::VLE32_V,
-            riscv_instr::VLE64_V: begin
+            riscv_instr::VLE64_V,
+            riscv_instr::VLE8FF_V,
+            riscv_instr::VLE16FF_V,
+            riscv_instr::VLE32FF_V,
+            riscv_instr::VLE64FF_V: begin
               if (ls_nf == 3'b000) begin
                 spatz_req.op             = VLE;
                 spatz_req.op_mem.is_load = 1'b1;
@@ -453,12 +461,20 @@ module spatz_decoder
         riscv_instr::VRSUB_VI,
         riscv_instr::VWADD_VV,
         riscv_instr::VWADD_VX,
+        riscv_instr::VWADD_WV,
+        riscv_instr::VWADD_WX,
         riscv_instr::VWADDU_VV,
         riscv_instr::VWADDU_VX,
+        riscv_instr::VWADDU_WV,
+        riscv_instr::VWADDU_WX,
         riscv_instr::VWSUB_VV,
         riscv_instr::VWSUB_VX,
+        riscv_instr::VWSUB_WV,
+        riscv_instr::VWSUB_WX,
         riscv_instr::VWSUBU_VV,
         riscv_instr::VWSUBU_VX,
+        riscv_instr::VWSUBU_WV,
+        riscv_instr::VWSUBU_WX,
         riscv_instr::VSADD_VV,
         riscv_instr::VSADD_VX,
         riscv_instr::VSADD_VI,
@@ -499,9 +515,13 @@ module spatz_decoder
         riscv_instr::VSRL_VV,
         riscv_instr::VSRL_VX,
         riscv_instr::VSRL_VI,
+        riscv_instr::VNSRL_WX,
+        riscv_instr::VNSRL_WI,
         riscv_instr::VSRA_VV,
         riscv_instr::VSRA_VX,
         riscv_instr::VSRA_VI,
+        riscv_instr::VNSRA_WX,
+        riscv_instr::VNSRA_WI,
         riscv_instr::VMIN_VV,
         riscv_instr::VMIN_VX,
         riscv_instr::VMINU_VV,
@@ -587,16 +607,24 @@ module spatz_decoder
         riscv_instr::VMERGE_VXM,
         riscv_instr::VMERGE_VIM,
         riscv_instr::VMV_V_V,
+        riscv_instr::VMV1R_V,
+        riscv_instr::VMV2R_V,
+        riscv_instr::VMV4R_V,
+        riscv_instr::VMV8R_V,
         riscv_instr::VCOMPRESS_VM,
         riscv_instr::VMV_V_X,
         riscv_instr::VMV_V_I,
         riscv_instr::VMV_S_X,
+        riscv_instr::VID_V,
+        riscv_instr::VZEXT_VF2,
+        riscv_instr::VSEXT_VF2,
         riscv_instr::VSLIDEUP_VX,
         riscv_instr::VSLIDEUP_VI,
         riscv_instr::VSLIDE1UP_VX,
         riscv_instr::VSLIDEDOWN_VX,
         riscv_instr::VSLIDEDOWN_VI,
         riscv_instr::VSLIDE1DOWN_VX: begin
+          automatic logic [5:0] funct6    = decoder_req_i.instr[31:26];
           automatic opcodev_func3_e func3 = opcodev_func3_e'(decoder_req_i.instr[14:12]);
           automatic vreg_t arith_s1       = decoder_req_i.instr[19:15];
           automatic vreg_t arith_s2       = decoder_req_i.instr[24:20];
@@ -657,11 +685,25 @@ module spatz_decoder
               spatz_req.op_arith.signed_vs2 = 1'b1;
             end
 
+            // Vector Widening Arithmetic, vs2 already 2*SEW wide: only vs1/rs1 is widened
+            riscv_instr::VWADD_WV,
+            riscv_instr::VWADD_WX: begin
+              spatz_req.op                  = VADD;
+              spatz_req.op_arith.widen_vs1  = 1'b1;
+              spatz_req.op_arith.signed_vs1 = 1'b1;
+            end
+
             riscv_instr::VWADDU_VV,
             riscv_instr::VWADDU_VX: begin
               spatz_req.op                 = VADD;
               spatz_req.op_arith.widen_vs1 = 1'b1;
               spatz_req.op_arith.widen_vs2 = 1'b1;
+            end
+
+            riscv_instr::VWADDU_WV,
+            riscv_instr::VWADDU_WX: begin
+              spatz_req.op                 = VADD;
+              spatz_req.op_arith.widen_vs1 = 1'b1;
             end
 
             riscv_instr::VWSUB_VV,
@@ -673,11 +715,24 @@ module spatz_decoder
               spatz_req.op_arith.signed_vs2 = 1'b1;
             end
 
+            riscv_instr::VWSUB_WV,
+            riscv_instr::VWSUB_WX: begin
+              spatz_req.op                  = VSUB;
+              spatz_req.op_arith.widen_vs1  = 1'b1;
+              spatz_req.op_arith.signed_vs1 = 1'b1;
+            end
+
             riscv_instr::VWSUBU_VV,
             riscv_instr::VWSUBU_VX: begin
               spatz_req.op                 = VSUB;
               spatz_req.op_arith.widen_vs1 = 1'b1;
               spatz_req.op_arith.widen_vs2 = 1'b1;
+            end
+
+            riscv_instr::VWSUBU_WV,
+            riscv_instr::VWSUBU_WX: begin
+              spatz_req.op                 = VSUB;
+              spatz_req.op_arith.widen_vs1 = 1'b1;
             end
 
             riscv_instr::VSADD_VV,
@@ -700,6 +755,20 @@ module spatz_decoder
             riscv_instr::VSSUBU_VV,
             riscv_instr::VSSUBU_VX: begin
               spatz_req.op = VSSUBU;
+            end
+
+            riscv_instr::VZEXT_VF2,
+            riscv_instr::VSEXT_VF2: begin
+              spatz_req.op                  = VADD;
+              spatz_req.op_arith.widen_vs1  = 1'b1;
+              spatz_req.op_arith.widen_vs2  = 1'b1;
+              spatz_req.op_arith.is_vext    = 1'b1;
+              spatz_req.use_vs1             = 1'b0;
+              spatz_req.rs1                 = 1'b0;
+              if (decoder_req_i.instr inside {riscv_instr::VSEXT_VF2}) begin
+                spatz_req.op_arith.signed_vs1 = 1'b1;
+                spatz_req.op_arith.signed_vs2 = 1'b1;
+              end
             end
 
             // Vector Logic
@@ -842,19 +911,29 @@ module spatz_decoder
 
             riscv_instr::VSRL_VV,
             riscv_instr::VSRL_VX,
-            riscv_instr::VSRL_VI: begin
+            riscv_instr::VSRL_VI,
+            riscv_instr::VNSRL_WX,
+            riscv_instr::VNSRL_WI: begin
               spatz_req.op = VSRL;
               if (func3 == OPIVI) begin
                 spatz_req.rs1 = elen_t'(arith_s1);
+              end
+              if (funct6 == 6'b101100) begin
+                spatz_req.op_arith.is_narrowing = 1'b1;
               end
             end
 
             riscv_instr::VSRA_VV,
             riscv_instr::VSRA_VX,
-            riscv_instr::VSRA_VI: begin
+            riscv_instr::VSRA_VI,
+            riscv_instr::VNSRA_WX,
+            riscv_instr::VNSRA_WI: begin
               spatz_req.op = VSRA;
               if (func3 == OPIVI) begin
                 spatz_req.rs1 = elen_t'(arith_s1);
+              end
+              if (funct6 == 6'b101101) begin
+                spatz_req.op_arith.is_narrowing = 1'b1;
               end
             end
 
@@ -1073,6 +1152,29 @@ module spatz_decoder
               spatz_req.op_arith.is_scalar = decoder_req_i.instr inside {riscv_instr::VMV_S_X};
             end
 
+            riscv_instr::VID_V: begin
+              spatz_req.op                 = VID;
+              spatz_req.use_vs1            = 1'b0;
+              spatz_req.use_vs2            = 1'b0;
+            end
+            
+            riscv_instr::VMV1R_V,
+            riscv_instr::VMV2R_V,
+            riscv_instr::VMV4R_V,
+            riscv_instr::VMV8R_V: begin
+              spatz_req.op                 = VSLIDEUP;
+              spatz_req.ex_unit            = SLD;
+              spatz_req.op_sld.insert      = 1'b0;
+              spatz_req.op_sld.vmv         = 1'b1;
+              spatz_req.op_sld.whole_reg   = 1'b1;
+              spatz_req.op_sld.vm          = 1'b1;
+              spatz_req.rs1                = 1'b0; // The vs1 field is NREG-1, not a slide amount
+              spatz_req.vtype.vlmul        = vlmul_e'(arith_s1 == 3'd7 ? LMUL_8 :
+                                                      arith_s1 == 3'd3 ? LMUL_4 :
+                                                      arith_s1 == 3'd1 ? LMUL_2 : LMUL_1);
+              if ((arith_d & arith_s1[2:0]) != 0 || (arith_s2 & arith_s1[2:0]) != 0) illegal_instr = 1'b1;
+            end
+
             riscv_instr::VCOMPRESS_VM: begin
               spatz_req.op = VCOMPRESS;
               spatz_req.ex_unit = SLD;
@@ -1171,8 +1273,11 @@ module spatz_decoder
 
         // Vector floating-point instructions
         riscv_instr::VFSQRT_V,
+        riscv_instr::VFCLASS_V,
+        riscv_instr::VFNCVT_ROD_F_F_W,
         riscv_instr::VFDIV_VV,
         riscv_instr::VFDIV_VF,
+        riscv_instr::VFRDIV_VF,
         riscv_instr::VFADD_VV,
         riscv_instr::VFADD_VF,
         riscv_instr::VFSUB_VV,
@@ -1297,8 +1402,21 @@ module spatz_decoder
                 spatz_req.op = VFDIV;
               end
 
+              riscv_instr::VFRDIV_VF: begin
+                spatz_req.op      = VFDIV;
+                spatz_req.use_vs1 = 1'b0;
+                spatz_req.use_vs2 = 1'b1;
+                spatz_req.rs1     = decoder_req_i.rs1;
+                spatz_req.vs2     = arith_s2;
+              end
+
               riscv_instr::VFSQRT_V: begin
                 spatz_req.op = VFSQRT;
+                spatz_req.use_vs2 = 1'b0;
+              end
+              riscv_instr::VFCLASS_V: begin
+                spatz_req.op = VFCLASS;
+                spatz_req.use_vs2 = 1'b0;
               end
               riscv_instr::VFADD_VV,
               riscv_instr::VFADD_VF: spatz_req.op = VFADD;
@@ -1512,6 +1630,11 @@ module spatz_decoder
               riscv_instr::VFNCVT_F_F_W: begin
                 spatz_req.op                    = VF2F;
                 spatz_req.op_arith.is_narrowing = 1'b1;
+              end
+              riscv_instr::VFNCVT_ROD_F_F_W: begin
+                spatz_req.op                    = VF2F;
+                spatz_req.op_arith.is_narrowing = 1'b1;
+                spatz_req.rm                    = fpnew_pkg::ROD;
               end
 
               riscv_instr::VFMV_V_F,
@@ -2350,9 +2473,22 @@ module spatz_decoder
 
       // vtype.vill set: every instruction that depends on vtype is illegal
       if (decoder_req_i.vtype.vill &&
-          ( (spatz_req.ex_unit inside {LSU, SLD} && !(spatz_req.op inside {VLRE, VSR})) ||
+          ( (spatz_req.ex_unit inside {LSU, SLD} &&
+             !(spatz_req.op inside {VLRE, VSR}) && !spatz_req.op_sld.whole_reg) ||
            (spatz_req.ex_unit == VFU &&
             (!spatz_req.op_arith.is_scalar || spatz_req.use_vs2)) ))
+        illegal_instr = 1'b1;
+        
+      // Widening/narrowing ops at SEW = ELEN would need a 2*ELEN-wide operand: reserved
+      // At LMUL=8, the wide operand would need EMUL=16, which is reserved
+      // vzext/vsext.vf2 run as widening from SEW/2, LMUL/2 instead: SEW = MAXEW and
+      // LMUL = 8 are legal, but SEW = 8 (4-bit source) and LMUL = 1/8 (source EMUL 1/16) are reserved
+      if (spatz_req.ex_unit == VFU && !spatz_req.op_arith.is_scalar &&
+          (spatz_req.op_arith.is_narrowing || spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2) &&
+          ((!spatz_req.op_arith.is_vext &&
+            (decoder_req_i.vtype.vsew == MAXEW || decoder_req_i.vtype.vlmul == LMUL_8)) ||
+           ( spatz_req.op_arith.is_vext &&
+            (decoder_req_i.vtype.vsew == EW_8  || decoder_req_i.vtype.vlmul == LMUL_F8))))
         illegal_instr = 1'b1;
 
       // Add correct reset_vstart value

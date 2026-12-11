@@ -330,7 +330,8 @@ module spatz_controller
   assign issue_vl_nz = (buffer_spatz_req.op_arith.is_scalar && buffer_spatz_req.ex_unit == SLD) ? (vstart_q == '0 && vl_q != '0) :
                        (vl_q != '0) ||
                        (buffer_spatz_req.op_arith.is_scalar && buffer_spatz_req.ex_unit == VFU) ||
-                       (buffer_spatz_req.ex_unit == LSU && buffer_spatz_req.op inside {VLRE, VSR});
+                       (buffer_spatz_req.ex_unit == LSU && buffer_spatz_req.op inside {VLRE, VSR}) ||
+                       (buffer_spatz_req.op_sld.whole_reg);
 
   // LSU ops whose EMUL is LMUL itself rather than (EEW/SEW)*LMUL:
   // indexed loads/stores (data EMUL = LMUL) and whole-register ops (EMUL = NREG, carried in vlmul)
@@ -942,6 +943,11 @@ module spatz_controller
             spatz_req.vstart = '0;
           end
 
+          if (spatz_req.op_arith.is_vext) begin
+            spatz_req.vtype.vsew = rvv_pkg::vew_e'(vtype_q.vsew - 1);
+            spatz_req.vtype.vlmul = rvv_pkg::vlmul_e'(vtype_q.vlmul - 1);
+          end
+
 	        // Cap vl for mask instructions
           if (spatz_req.op inside {VMAND, VMANDNOT, VMOR, VMXOR,
                                    VMORNOT, VMNAND, VMNOR, VMXNOR}) begin
@@ -994,7 +1000,11 @@ module spatz_controller
         SLD: begin
           // Overwrite all csrs in request
           spatz_req.vtype  = vtype_q;
-          spatz_req.vl     = vl_q;
+          if (spatz_req.op_sld.whole_reg) begin
+            spatz_req.vl   = vlen_t'((VLENB << buffer_spatz_req.vtype.vlmul[1:0]) >> int'(spatz_req.vtype.vsew));
+            spatz_req.vtype.vlmul    = buffer_spatz_req.vtype.vlmul;
+          end else
+            spatz_req.vl   = vl_q;
           spatz_req.vstart = vstart_q;
 
           // RVV 1.0: if vstart >= vl, no operation is performed and vd is not updated.
