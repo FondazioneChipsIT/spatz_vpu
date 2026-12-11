@@ -80,6 +80,36 @@ module spatz_decoder
     if ((7'(vd_idx) + regs_tot) > 7'd32) emul_illegal_cand = 1'b1;
   end
 
+  // A register group of 2^l2 registers must start at a multiple of 2^l2
+  function automatic logic misaligned(vreg_t r, logic signed [3:0] l2);
+    automatic vreg_t low_mask = (l2 > 0) ? vreg_t'((vreg_t'(1) << 3'(l2)) - 1) : '0;
+    return (r & low_mask) != '0;
+  endfunction
+
+  // Register-group alignment and v0-overlap candidates, from raw instruction bits
+  // and vtype only. The decode only selects which candidate applies to each operand.
+  logic rg_vd_mis_l, rg_vd_mis_2l;                  // vd  at LMUL, 2*LMUL
+  logic rg_vs2_mis_h, rg_vs2_mis_l, rg_vs2_mis_2l;  // vs2 at LMUL/2, LMUL, 2*LMUL
+  logic rg_vs1_mis_l;                               // vs1 at LMUL
+  logic rg_vs1_vv;                                  // vs1 field names a vector register (.vv form)
+  logic rg_v0_ovl;                                  // masked, with vd = v0
+  always_comb begin : reg_group_pre_check
+    automatic vreg_t f_vd  = decoder_req_i.instr[11:7];
+    automatic vreg_t f_vs1 = decoder_req_i.instr[19:15];
+    automatic vreg_t f_vs2 = decoder_req_i.instr[24:20];
+    // log2(LMUL), negative for fractional LMUL
+    automatic logic signed [3:0] l2 = $signed({decoder_req_i.vtype.vlmul[2], decoder_req_i.vtype.vlmul});
+
+    rg_vd_mis_l   = misaligned(f_vd,  l2);
+    rg_vd_mis_2l  = misaligned(f_vd,  l2 + 4'sd1);
+    rg_vs2_mis_h  = misaligned(f_vs2, l2 - 4'sd1);
+    rg_vs2_mis_l  = misaligned(f_vs2, l2);
+    rg_vs2_mis_2l = misaligned(f_vs2, l2 + 4'sd1);
+    rg_vs1_mis_l  = misaligned(f_vs1, l2);
+    rg_vs1_vv     = opcodev_func3_e'(decoder_req_i.instr[14:12]) inside {OPIVV, OPMVV, OPFVV};
+    rg_v0_ovl     = !decoder_req_i.instr[25] && (f_vd == '0);
+  end : reg_group_pre_check
+
   // Effective scalar rounding mode (RISC-V F: static rm overrides frm, DYN selects frm)
   logic [2:0]  instr_rm;
   roundmode_e  scalar_rm;
@@ -89,7 +119,6 @@ module spatz_decoder
   assign scalar_rm         = (instr_rm == 3'b111) ? fpu_rnd_mode_i : roundmode_e'(instr_rm);
   assign scalar_rm_illegal = (instr_rm inside {3'b101, 3'b110}) ||
                             (instr_rm == 3'b111 && fpu_rnd_mode_i inside {3'b101, 3'b110, 3'b111});
-
 
   always_comb begin : decoder
     illegal_instr = 1'b0;
@@ -2551,6 +2580,49 @@ module spatz_decoder
       // Widening reductions accumulate at 2*SEW, so SEW = ELEN is reserved
       if (spatz_req.ex_unit == VFU && spatz_req.op_arith.is_wred && decoder_req_i.vtype.vsew == MAXEW)
         illegal_instr = 1'b1;
+
+      // Reserved register-group encodings: every register group must be aligned to its
+      // EMUL, and a masked op must not write v0 unless its result is a mask or a reduction
+      // scalar. The candidates come from reg_group_pre_check; here the decoded op only
+      // selects the EMUL of each operand.
+      if (spatz_req.ex_unit inside {VFU, SLD} && !spatz_req.op_arith.is_scalar &&
+          !spatz_req.op_sld.whole_reg
+`ifdef VENTAGLIO
+          && !spatz_req.op_vtl.use_vtl
+`endif
+         ) begin
+        // The destination is a single mask register
+        automatic logic mask_res = spatz_req.op inside {VMSEQ, VMSNE, VMSLTU, VMSLT, VMSLEU, VMSLE,
+                                                        VMSGTU, VMSGT, VMADC, VMSBC, VFCMP};
+        // Every operand is a single mask register
+        automatic logic mask_ops = spatz_req.op inside {VMANDNOT, VMAND, VMOR, VMXOR, VMORNOT,
+                                                        VMNAND, VMNOR, VMXNOR,
+                                                        VMSBF, VMSIF, VMSOF, VCPOP, VFIRST};
+        automatic logic is_red   = spatz_req.op_arith.is_reduction;
+        automatic logic is_vext  = spatz_req.op_arith.is_vext;
+        automatic logic widening = (spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2) &&
+                                   !is_vext && !is_red;
+        // .wv/.wx/.wf: only one operand is flagged as widened, the other (vs2) is already wide
+        automatic logic wide_vs2 = widening && (spatz_req.op_arith.widen_vs1 != spatz_req.op_arith.widen_vs2);
+
+        // vd: one mask register for mask results, mask ops and reductions
+        if (spatz_req.use_vd && !(mask_res || mask_ops || is_red) && (widening ? rg_vd_mis_2l : rg_vd_mis_l))
+          illegal_instr = 1'b1;
+        // vs2: always checked, an unused vs2 field is 00000 and always aligned
+        if (!mask_ops &&
+           (is_vext                                        ? rg_vs2_mis_h  :
+           (spatz_req.op_arith.is_narrowing || wide_vs2)   ? rg_vs2_mis_2l : rg_vs2_mis_l))
+          illegal_instr = 1'b1;
+        // vs1: only in .vv forms where it is used; one register for reductions
+        // (the scalar operand) and vcompress (the mask)
+        if (rg_vs1_vv && spatz_req.use_vs1 && !(mask_ops || is_red || spatz_req.op == VCOMPRESS) &&
+            rg_vs1_mis_l)
+          illegal_instr = 1'b1;
+        // Masked op writing v0. Uses the raw vm bit: vadc/vsbc/vmerge encode vm = 0,
+        // but the decoder forces op_arith.vm = 1 for them.
+        if (rg_v0_ovl && spatz_req.use_vd && !mask_res && !is_red)
+          illegal_instr = 1'b1;
+      end
 
       // Add correct reset_vstart value
       spatz_req.op_cfg.reset_vstart = illegal_instr ? 1'b0 : reset_vstart;
