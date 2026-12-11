@@ -1195,7 +1195,7 @@ module spatz_decoder
               if (arith_d == arith_s2 || (!arith_vm && arith_d == '0))
                 illegal_instr = 1'b1;
             end
-            
+
             riscv_instr::VMV1R_V,
             riscv_instr::VMV2R_V,
             riscv_instr::VMV4R_V,
@@ -1307,6 +1307,26 @@ module spatz_decoder
           spatz_req.op_arith.is_scalar            = 1'b1;
           spatz_req.op_arith.is_int_scalar_move   = 1'b1;
           spatz_req.vtype.vsew                    = decoder_req_i.vtype.vsew;
+        end
+
+        // Mask population count / find-first-set to the scalar RF
+        riscv_instr::VCPOP_M,
+        riscv_instr::VFIRST_M: begin
+          automatic vreg_t arith_s2 = decoder_req_i.instr[24:20];
+          automatic vreg_t arith_d  = decoder_req_i.instr[11:7];
+          automatic logic  arith_vm = decoder_req_i.instr[25];
+
+          spatz_req.op      = (decoder_req_i.instr inside {riscv_instr::VCPOP_M}) ? VCPOP : VFIRST;
+          spatz_req.ex_unit = VFU;
+          spatz_req.rd      = arith_d;
+          spatz_req.use_rd  = 1'b1;
+          spatz_req.vs2     = arith_s2;
+          spatz_req.use_vs2 = 1'b1;
+          // As vmsbf: when masked, v0 is read word by word on the vs1 port and the
+          // VFU's own v0.t path is bypassed (vm = 1)
+          spatz_req.op_arith.vm = 1'b1;
+          spatz_req.use_vs1     = !arith_vm;
+          spatz_req.vs1         = '0;
         end
 
         // Vector floating-point instructions

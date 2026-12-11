@@ -872,6 +872,11 @@ module spatz_controller
   // Retire CSR instruction and write back result to main core.
   logic retire_csr;
 
+  // vcpop/vfirst at vl = 0 are dropped at issue like every vl = 0 op, but rd
+  // must still be written (vcpop: 0, vfirst: -1), so the controller answers
+  logic mscalar_vl0;
+  assign mscalar_vl0 = spatz_req.op inside {VCPOP, VFIRST} && vl_q == '0;
+
   // Response channel to the core is ready
   logic rsp_ready_d;
 
@@ -892,7 +897,7 @@ module spatz_controller
   assign vfu_stall   = ~vfu_req_ready_i & (spatz_req.ex_unit == VFU);
   assign vlsu_stall  = ~vlsu_req_ready_i & (spatz_req.ex_unit == LSU);
   // The CSR response has no other backpressure
-  assign csr_stall   = (~rsp_ready_d & (spatz_req.ex_unit == CON)) || (vxsat_access && |running_insn_q);
+  assign csr_stall   = (~rsp_ready_d & ((spatz_req.ex_unit == CON) || mscalar_vl0)) || (vxsat_access && |running_insn_q);
 `ifdef VENTAGLIO
   // VSLDU stalls only for true SLD-routed non-VTL ops (the VTL/VSLDU
   // shared-port arbiter routes use_vtl ops through ventaglio instead).
@@ -955,14 +960,14 @@ module spatz_controller
 	        // Cap vl for mask instructions
           if (spatz_req.op inside {VMAND, VMANDNOT, VMOR, VMXOR,
                                    VMORNOT, VMNAND, VMNOR, VMXNOR,
-                                   VMSBF, VMSIF, VMSOF}) begin
+                                   VMSBF, VMSIF, VMSOF, VCPOP, VFIRST}) begin
             spatz_req.vl     = (vl_q + (8 << int'(spatz_req.vtype.vsew)) - 1) >> (int'(spatz_req.vtype.vsew) + 3);
             spatz_req.vstart = '0;
           end
 
           // vmsbf/vmsif/vmsof need vl in bits (the capped vl above counts SEW-wide chunks):
           // pass it in rs1, which they don't use otherwise
-          if (spatz_req.op inside {VMSBF, VMSIF, VMSOF})
+          if (spatz_req.op inside {VMSBF, VMSIF, VMSOF, VCPOP, VFIRST})
             spatz_req.rs1 = elen_t'(vl_q);
 
 `ifdef VENTAGLIO
@@ -1161,6 +1166,13 @@ module spatz_controller
         rsp_d.data  = elen_t'(vl_d);
         rsp_valid_d = 1'b1;
       end
+    end else if (spatz_req_valid && mscalar_vl0) begin
+      rsp_d.id    = spatz_req.rd;
+      rsp_d.data  = (spatz_req.op == VFIRST) ? '1 : '0;
+`ifdef MEMPOOL_SPATZ
+      rsp_d.write = 1'b1;
+`endif
+      rsp_valid_d = 1'b1;
     end else if (vfu_rsp_valid) begin
       rsp_d.id      = vfu_rsp.rd;
       rsp_d.data    = vfu_rsp.result;
