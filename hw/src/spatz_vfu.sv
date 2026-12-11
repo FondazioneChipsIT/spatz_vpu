@@ -1695,7 +1695,6 @@ module spatz_vfu
     input_tag = '{
       id             : spatz_req.id,
       vsew           : spatz_req.vtype.vsew,
-      vstart         : spatz_req.vstart,
       vd_addr        : (spatz_req.op_arith.is_scalar || is_mscalar) ? vfu_rsp_addr_t'(spatz_req.rd) : vfu_rsp_addr_t'(vreg_addr_q[2]),
       wb             : spatz_req.op_arith.is_scalar || is_mscalar,
       last           : last_request,
@@ -1709,7 +1708,6 @@ module spatz_vfu
       is_merge       : ((spatz_req.op == VMERGE) || (spatz_req.op == VFMERGE)),
       valid_bytes    : valid_bytes_wr, // count of the number of valid bytes in the VRF word (write side)
       is_int_scalar_move: spatz_req.op_arith.is_int_scalar_move,
-      valid_bytes    : valid_bytes_wr // count of the number of valid bytes in the VRF word (write side)
     };
 
     case(operand_state_q)
