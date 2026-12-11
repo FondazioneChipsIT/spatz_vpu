@@ -473,6 +473,12 @@ module spatz_controller
     vs2_rspan_d              = vs2_rspan_q;
     vd_rspan_d               = vd_rspan_q;
     wrote_result_narrowing_d = wrote_result_narrowing_q;
+
+    // Hazard scratch values: only meaningful for a new instruction, zero otherwise
+    span_vs1    = '0; span_vs2    = '0; span_vd    = '0;
+    raw_vs1     = '0; raw_vs2     = '0; raw_vd     = '0; war_vd = '0;
+    nochain_vs1 = '0; nochain_vs2 = '0; nochain_vd = '0; nochain_war = '0;
+
     // The issue-side hazard check reads the *_table_q state and drops these IDs
     // at the end, so the responses stay off the deep hazard logic
     retiring = '0;
