@@ -75,6 +75,9 @@ module spatz_vfu
     logic vma;
     // Is this merge instruction?
     logic is_merge;
+    // vcpop/vfirst: the scalar comes from mcnt_q/mfirst_q, not from the IPU
+    logic mscalar;
+    logic vfirst;
     // valid bytes in this VRF word
     logic [$clog2(VRFWordBWidth+1)-1:0] valid_bytes;
     // vmv.x.s: sign-extend the scalar result from SEW to ELEN
@@ -181,13 +184,11 @@ module spatz_vfu
   assign op1_is_ready   = spatz_req_valid && (operand_state_q == READ_OPERANDS) && ((!spatz_req.op_arith.is_reduction && (!spatz_req.use_vs1 || vrf_rvalid_i[1])) || (spatz_req.op_arith.is_reduction && reduction_operand_ready_q));
   assign op2_is_ready   = spatz_req_valid && (operand_state_q == READ_OPERANDS) && ((!spatz_req.use_vs2 || vrf_rvalid_i[0]) || spatz_req.op_arith.is_reduction);
   assign op3_is_ready   = spatz_req_valid && (operand_state_q == READ_OPERANDS) && (!spatz_req.vd_is_src || vrf_rvalid_i[2]);
-  assign operands_ready = op1_is_ready && op2_is_ready && op3_is_ready &&
-                          (!(spatz_req.op_arith.is_scalar || is_mscalar) || vfu_rsp_ready_i) && !stall;
+  assign operands_ready = op1_is_ready && op2_is_ready && op3_is_ready && (!spatz_req.op_arith.is_scalar || vfu_rsp_ready_i) && !stall;
 
   // Valid operations
   logic [N_FU*ELENB-1:0] valid_operations;
-  assign valid_operations = (spatz_req.op_arith.is_scalar || spatz_req.op_arith.is_reduction ||
-                            spatz_req.op inside {VCPOP, VFIRST}) ? (ELEN == 32 ? 4'hf : 8'hff) : '1;
+  assign valid_operations = (spatz_req.op_arith.is_scalar || spatz_req.op_arith.is_reduction || is_mscalar) ? (ELEN == 32 ? 4'hf : 8'hff) : '1;
 
   // Pending results
   logic [N_FU*ELENB-1:0] pending_results;
@@ -329,23 +330,53 @@ module spatz_vfu
 
   vrf_data_t mset_result;
   logic      mset_word_has_set;
+  vrf_data_t mset_set;   // counted bits of vs2 in this word (set by proc_mset)
+  vlen_t     mset_base;  // bit index of this word's bit 0 (set by proc_mset)
 
-  vlen_t mcnt_d, mcnt_q;      // vcpop: set bits counted in earlier words
-  vlen_t mfirst_d, mfirst_q;  // vfirst: index of the first set bit, valid once mset_found_q
+  // Mask-walk capture stage (vmsbf/vmsif/vmsof/vcpop/vfirst).
+  logic is_mwalk;
+  assign is_mwalk = is_mset || is_mscalar;
+
+  vrf_data_t mword_q;
+  logic      mword_has_set_q;
+  logic      mword_valid_d, mword_valid_q;
+  // The VRF word is first processed into mword_q (vmsxf: the new vd word, vcpop/vfirst: the counted bits)
+  `FFL(mword_q,         is_mset ? mset_result : mset_set, mword_valid_d && !mword_valid_q, '0)
+  `FFL(mword_has_set_q, mset_word_has_set,                mword_valid_d && !mword_valid_q, 1'b0)
+  `FF(mword_valid_q, mword_valid_d, 1'b0)
+
+  // Capture once all operands of the word are there; release when the word is issued
+  always_comb begin : proc_mword_valid
+    mword_valid_d = mword_valid_q;
+    if (spatz_req_valid && is_mwalk && !mword_valid_q && op1_is_ready && op2_is_ready && op3_is_ready)
+      mword_valid_d = 1'b1;
+    if (word_issued)
+      mword_valid_d = 1'b0;
+  end : proc_mword_valid
+
+  // vcpop/vfirst accumulators, updated from the registered word when it is issued.
+  // They are updated in the cycle a word is issued, so they are final one cycle
+  // after the last word, before its IPU result (registered at the IPU input)
+  // can come back. They are cleared once that response is consumed.
+  vlen_t mcnt_d, mcnt_q;      // vcpop: set bits counted so far
+  vlen_t mfirst_d, mfirst_q;  // vfirst: index of the first set bit, valid once mfound_q
+  logic  mfound_d, mfound_q;
   `FF(mcnt_q, mcnt_d, '0)
   `FF(mfirst_q, mfirst_d, '0)
+  `FF(mfound_q, mfound_d, 1'b0)
 
-  vrf_data_t mset_set;   // counted bits of vs2 in this word (set by proc_mset)
-  elen_t     mset_base;  // bit index of this word's bit 0 (set by proc_mset)
+  // An issued vcpop/vfirst whose scalar response was not consumed yet:
+  // a younger vcpop/vfirst must not start counting
+  logic mscalar_pending_d, mscalar_pending_q;
+  `FF(mscalar_pending_q, mscalar_pending_d, 1'b0)
 
   logic [$clog2(VRFWordWidth):0]   mword_popcnt;
   logic [$clog2(VRFWordWidth)-1:0] mword_tz;
-  logic                            mword_empty;
 
   popcount #(
     .INPUT_WIDTH(VRFWordWidth)
   ) i_mword_popcount (
-    .data_i    (mset_set    ),
+    .data_i    (mword_q     ),
     .popcount_o(mword_popcnt)
   );
 
@@ -353,23 +384,16 @@ module spatz_vfu
     .WIDTH(VRFWordWidth),
     .MODE (1'b0        )   // trailing zeros: index of the lowest set bit
   ) i_mword_tz (
-    .in_i   (mset_set   ),
-    .cnt_o  (mword_tz   ),
-    .empty_o(mword_empty)
+    .in_i   (mword_q ),
+    .cnt_o  (mword_tz),
+    .empty_o(        )      // mword_has_set_q already says it
   );
 
-  // The scalar result including this word: on the last word, the final value
+  // Final vcpop/vfirst value, from registers only (used for the response)
   elen_t mscalar_result;
-  always_comb begin : proc_mscalar
-    if (spatz_req.op == VCPOP)
-      mscalar_result = elen_t'(mcnt_q) + elen_t'(mword_popcnt);
-    else if (mset_found_q)
-      mscalar_result = elen_t'(mfirst_q);
-    else if (!mword_empty)
-      mscalar_result = mset_base + elen_t'(mword_tz);
-    else
-      mscalar_result = '1;  // -1: no set bit so far
-  end : proc_mscalar
+  assign mscalar_result = !result_tag.vfirst ? elen_t'(mcnt_q) :
+                          mfound_q           ? elen_t'(mfirst_q) :
+                                               '1;  // vfirst: -1, no set bit
 
   always_comb begin: control_proc
     // Maintain state
@@ -382,9 +406,18 @@ module spatz_vfu
     mset_found_d      = mset_found_q;
     mcnt_d            = mcnt_q;
     mfirst_d          = mfirst_q;
+    mfound_d          = mfound_q;
+    mscalar_pending_d = mscalar_pending_q;
 
     // We are not stalling
     stall = 1'b0;
+
+    // Mask walk: issue the word only from the capture register
+    if (spatz_req_valid && is_mwalk && !mword_valid_q)
+      stall = 1'b1;
+    // An older vcpop/vfirst still owns the accumulators
+    if (spatz_req_valid && is_mscalar && mscalar_pending_q)
+      stall = 1'b1;
 
     // This is not the last request
     last_request = 1'b0;
@@ -404,11 +437,14 @@ module spatz_vfu
       // toggle the signal if requires widening
       widening_upper_d  = widening_upper_q ^ (spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2 || spatz_req.op_arith.is_wred);
       // Update mset_found if this is a vmsbf/vmsif/vmsof instruction and the current VRF word has any set bits
-      mset_found_d      = mset_found_q | ((is_mset || is_mscalar) && mset_word_has_set);
+      mset_found_d      = mset_found_q | (is_mset && mword_has_set_q);
       if (is_mscalar) begin
         mcnt_d = mcnt_q + vlen_t'(mword_popcnt);
-        if (!mset_found_q && !mword_empty)
-          mfirst_d = vlen_t'(mset_base) + vlen_t'(mword_tz);
+        if (!mfound_q && mword_has_set_q) begin
+          // mset_base is a multiple of VRFWordWidth: OR instead of an adder
+          mfirst_d = mset_base | vlen_t'(mword_tz);
+          mfound_d = 1'b1;
+        end
       end
     end
 
@@ -454,8 +490,6 @@ module spatz_vfu
           widening_upper_d        = 1'b0;
           narrowing_upper_d       = 1'b0;
           mset_found_d            = 1'b0;
-          mcnt_d                  = '0;
-          mfirst_d                = '0;
         end
       end else begin
         spatz_req_ready         = spatz_req_valid;
@@ -466,8 +500,10 @@ module spatz_vfu
         widening_upper_d        = 1'b0;
         narrowing_upper_d       = 1'b0;
         mset_found_d            = 1'b0;
-        mcnt_d                  = '0;
-        mfirst_d                = '0;
+        // vcpop/vfirst: the accumulators stay until the response is consumed
+        // (vl = 0: nothing issued, no response from the VFU -> nothing to wait for)
+        if (is_mscalar && word_issued)
+          mscalar_pending_d     = 1'b1;
       end
     end
     // Do we have a new instruction?
@@ -486,8 +522,16 @@ module spatz_vfu
       vfu_rsp_o.id      = reduction_done ? spatz_req.id : result_tag.id;
       vfu_rsp_o.rd      = result_tag.vd_addr[GPRWidth-1:0];
       vfu_rsp_o.wb      = result_tag.wb && !reduction_done;
-      vfu_rsp_o.result  = (result_tag.wb && !reduction_done) ? scalar_result : '0;
+      vfu_rsp_o.result  = (result_tag.wb && !reduction_done) ? (result_tag.mscalar ? mscalar_result : scalar_result) : '0;
       vfu_rsp_valid_o   = 1'b1;
+    end
+
+    // vcpop/vfirst response consumed: free the accumulators for the next one
+    if (result_ready && result_tag.last && result_tag.mscalar) begin
+      mscalar_pending_d = 1'b0;
+      mcnt_d            = '0;
+      mfirst_d          = '0;
+      mfound_d          = 1'b0;
     end
   end: control_proc
 
@@ -661,17 +705,10 @@ module spatz_vfu
       tail_mask[b*8 +: 8] = (b < valid_bytes_rd) ? 8'hFF : 8'h00;
   end: proc_tail_mask
 
-  // Tail mask per read port (0: vs2, 1: vs1, 2: vd). By default every port
-  // uses the common mask above.
-  vrf_data_t [2:0] port_tail_mask;
-  always_comb begin: proc_port_tail_mask
-    port_tail_mask = {3{tail_mask}};
-  end: proc_port_tail_mask
-
   // apply mask to read data
   vrf_data_t [2:0] vrf_rdata_masked;
   for (genvar i = 0; i < 3; i++) begin: gen_data_mask
-    assign vrf_rdata_masked[i] = vrf_rdata_i[i] & port_tail_mask[i];
+    assign vrf_rdata_masked[i] = vrf_rdata_i[i] & tail_mask;
   end: gen_data_mask
 
   // Operands and result signals
@@ -738,38 +775,55 @@ module spatz_vfu
   logic is_cmp_req;
   assign is_cmp_req = (spatz_req.op == VFCMP) || spatz_req.op inside {VMSEQ, VMSNE, VMSLT, VMSLTU, VMSLE, VMSLEU, VMSGT, VMSGTU, VMADC, VMSBC};
 
+  // Bits of a mask bit index below the VRF word
+  localparam int unsigned VRFWordWidthLog2 = $clog2(VRFWordWidth);
+
+  // proc_mset intermediates (one VRF word of mask bits each)
+  vlen_t     mset_vl_bits;   // vl in bits (passed in rs1 by the controller, <= VLEN)
+  vrf_data_t mset_in_vl;     // bits of this word below vl
+  vrf_data_t mset_active;    // active bits: the v0 word when masked, else all ones
+  vrf_data_t mset_prefix;    // inclusive prefix OR of mset_set
+  vrf_data_t mset_seen;      // a counted bit strictly before this bit (this word or an earlier one)
+  vrf_data_t mset_vd_bits;   // new vd bit of each active element (vmsbf/vmsif/vmsof)
+
   always_comb begin : proc_mset
-    // Bit index of this word's bit 0, and how many of its bits are below vl.
+    // Bit index of this word's bit 0, and which of its bits are below vl.
     // vl in bits comes in rs1; vl_q counts SEW-wide chunks (mask vl cap).
-    automatic elen_t     base   = elen_t'(vl_q) << (spatz_req.vtype.vsew + 3);
-    automatic elen_t     nvalid = (spatz_req.rs1 > base) ? spatz_req.rs1 - base : '0;
-    automatic vrf_data_t in_vl, active, set, pre, seen, f;
+    mset_base    = vlen_t'(elen_t'(vl_q) << (spatz_req.vtype.vsew + 3));
+    // vl in bits, so vlen_t is wide enough for both vl and base
+    mset_vl_bits = vlen_t'(spatz_req.rs1);
 
-    for (int b = 0; b < VRFWordWidth; b++)
-      in_vl[b] = (b < nvalid);
+    // base is a multiple of VRFWordWidth, so compare only the word indices
+    if (mset_vl_bits[$bits(vlen_t)-1:VRFWordWidthLog2] > mset_base[$bits(vlen_t)-1:VRFWordWidthLog2])
+      // a word before the one holding vl is all valid
+      mset_in_vl = '1;
+    else if (mset_vl_bits[$bits(vlen_t)-1:VRFWordWidthLog2] == mset_base[$bits(vlen_t)-1:VRFWordWidthLog2])
+      // the word holding vl has its lowest mset_vl_bits[VRFWordWidthLog2-1:0] bits valid (thermometer code)
+      mset_in_vl = ~({VRFWordWidth{1'b1}} << mset_vl_bits[VRFWordWidthLog2-1:0]);
+    else
+      // a later word none.
+      mset_in_vl = '0;
 
-    active = spatz_req.use_vs1 ? vrf_rdata_i[1] : '1;  // v0 word when masked
-    set    = vrf_rdata_i[0] & active & in_vl;            // counted bits of vs2
+    mset_active = spatz_req.use_vs1 ? vrf_rdata_i[1] : '1;   // v0 word when masked
+    mset_set    = vrf_rdata_i[0] & mset_active & mset_in_vl; // counted bits of vs2
 
     // Inclusive prefix OR in log2(VRFWordWidth) levels
-    pre = set;
+    mset_prefix = mset_set;
     for (int s = 1; s < VRFWordWidth; s = s << 1)
-      pre = pre | (pre << s);
+      mset_prefix = mset_prefix | (mset_prefix << s);
 
     // A counted set bit strictly before bit b (in this word or an earlier one)
-    seen = (pre << 1) | {VRFWordWidth{mset_found_q}};
+    mset_seen = (mset_prefix << 1) | {VRFWordWidth{mset_found_q}};
 
     unique case (spatz_req.op)
-      VMSBF:   f = ~seen & ~set;
-      VMSIF:   f = ~seen;
-      default: f = ~seen &  set;   // VMSOF
+      VMSBF:   mset_vd_bits = ~mset_seen & ~mset_set;
+      VMSIF:   mset_vd_bits = ~mset_seen;
+      default: mset_vd_bits = ~mset_seen &  mset_set;   // VMSOF
     endcase
 
     // Inactive bits keep the old vd; bits >= vl are set (tail agnostic)
-    mset_result       = (f & active & in_vl) | (vrf_rdata_i[2] & ~active & in_vl) | ~in_vl;
-    mset_word_has_set = |set;
-    mset_set          = set;
-    mset_base         = base;
+    mset_result       = (mset_vd_bits & mset_active & mset_in_vl) | (vrf_rdata_i[2] & ~mset_active & mset_in_vl) | ~mset_in_vl;
+    mset_word_has_set = |mset_set;
   end : proc_mset
 
   // Ordered reduction bookkeeping
@@ -885,9 +939,6 @@ module spatz_vfu
                       for (int e = 0; e < N_FU*ELENB/8; e++) operand1[e*64 +: 64] = 64'(vl_q + e);
               endcase
             end
-
-            if (is_mset) operand1 = mset_result;
-            if (is_mscalar) operand1 = vrf_data_t'(mscalar_result);
 
             if ((spatz_req.op == VMERGE) || (spatz_req.op == VFMERGE)) begin
               automatic logic [N_FU*ELEN-1:0] mmask;
@@ -1650,7 +1701,10 @@ module spatz_vfu
       vma            : spatz_req.vtype.vma,
       is_merge       : ((spatz_req.op == VMERGE) || (spatz_req.op == VFMERGE)),
       valid_bytes    : valid_bytes_wr, // count of the number of valid bytes in the VRF word (write side)
-      is_int_scalar_move: spatz_req.op_arith.is_int_scalar_move
+      is_int_scalar_move: spatz_req.op_arith.is_int_scalar_move,
+      mscalar        : is_mscalar,
+      vfirst         : spatz_req.op == VFIRST,
+      valid_bytes    : valid_bytes_wr // count of the number of valid bytes in the VRF word (write side)
     };
 
     case(operand_state_q)
@@ -2022,6 +2076,11 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
       end
       default:;
     endcase
+
+    // vmsbf/vmsif/vmsof: the new vd word, from the capture register. Only the
+    // IPU operand sees this mux, the shared operand1 (and the FPUs) don't.
+    // vcpop/vfirst need no operand: their IPU result is ignored.
+    if (is_mset) ipu_wide_operand1 = mword_q;
   end: gen_ipu_widening
 
   if (N_IPU < N_FU) begin: gen_pipeline_ipu
