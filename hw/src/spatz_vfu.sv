@@ -75,9 +75,6 @@ module spatz_vfu
     logic vma;
     // Is this merge instruction?
     logic is_merge;
-    // vcpop/vfirst: the scalar comes from mcnt_q/mfirst_q, not from the IPU
-    logic mscalar;
-    logic vfirst;
     // valid bytes in this VRF word
     logic [$clog2(VRFWordBWidth+1)-1:0] valid_bytes;
     // vmv.x.s: sign-extend the scalar result from SEW to ELEN
@@ -370,6 +367,16 @@ module spatz_vfu
   logic mscalar_pending_d, mscalar_pending_q;
   `FF(mscalar_pending_q, mscalar_pending_d, 1'b0)
 
+  // The pending vcpop/vfirst: its id (to find its result) and its type
+  spatz_id_t mscalar_id_q;
+  logic      mscalar_vfirst_q;
+  `FFL(mscalar_id_q,     spatz_req.id,           is_mscalar && word_issued && last_request, '0)
+  `FFL(mscalar_vfirst_q, spatz_req.op == VFIRST, is_mscalar && word_issued && last_request, 1'b0)
+
+  // The result at the FU output belongs to the pending vcpop/vfirst
+  logic result_is_mscalar;
+  assign result_is_mscalar = mscalar_pending_q && result_tag.wb && (result_tag.id == mscalar_id_q);
+
   logic [$clog2(VRFWordWidth):0]   mword_popcnt;
   logic [$clog2(VRFWordWidth)-1:0] mword_tz;
 
@@ -391,9 +398,9 @@ module spatz_vfu
 
   // Final vcpop/vfirst value, from registers only (used for the response)
   elen_t mscalar_result;
-  assign mscalar_result = !result_tag.vfirst ? elen_t'(mcnt_q) :
-                          mfound_q           ? elen_t'(mfirst_q) :
-                                               '1;  // vfirst: -1, no set bit
+  assign mscalar_result = !mscalar_vfirst_q ? elen_t'(mcnt_q) :
+                          mfound_q          ? elen_t'(mfirst_q) :
+                                              '1;  // vfirst: -1, no set bit
 
   always_comb begin: control_proc
     // Maintain state
@@ -522,12 +529,12 @@ module spatz_vfu
       vfu_rsp_o.id      = reduction_done ? spatz_req.id : result_tag.id;
       vfu_rsp_o.rd      = result_tag.vd_addr[GPRWidth-1:0];
       vfu_rsp_o.wb      = result_tag.wb && !reduction_done;
-      vfu_rsp_o.result  = (result_tag.wb && !reduction_done) ? (result_tag.mscalar ? mscalar_result : scalar_result) : '0;
+      vfu_rsp_o.result  = (result_tag.wb && !reduction_done) ? (result_is_mscalar ? mscalar_result : scalar_result) : '0;
       vfu_rsp_valid_o   = 1'b1;
     end
 
     // vcpop/vfirst response consumed: free the accumulators for the next one
-    if (result_ready && result_tag.last && result_tag.mscalar) begin
+    if (result_ready && result_tag.last && result_is_mscalar) begin
       mscalar_pending_d = 1'b0;
       mcnt_d            = '0;
       mfirst_d          = '0;
@@ -1702,8 +1709,6 @@ module spatz_vfu
       is_merge       : ((spatz_req.op == VMERGE) || (spatz_req.op == VFMERGE)),
       valid_bytes    : valid_bytes_wr, // count of the number of valid bytes in the VRF word (write side)
       is_int_scalar_move: spatz_req.op_arith.is_int_scalar_move,
-      mscalar        : is_mscalar,
-      vfirst         : spatz_req.op == VFIRST,
       valid_bytes    : valid_bytes_wr // count of the number of valid bytes in the VRF word (write side)
     };
 
