@@ -2613,7 +2613,8 @@ module spatz_decoder
 
       // vtype.vill set: every instruction that depends on vtype is illegal
       if (decoder_req_i.vtype.vill &&
-          ( (spatz_req.ex_unit inside {LSU, SLD} && !(spatz_req.op inside {VLRE, VSR})) ||
+          ( (spatz_req.ex_unit inside {LSU, SLD} &&
+             !(spatz_req.op inside {VLRE, VSR}) && !spatz_req.op_sld.whole_reg) ||
            (spatz_req.ex_unit == VFU &&
             (!spatz_req.op_arith.is_scalar || spatz_req.use_vs2)) ))
         illegal_instr = 1'b1;
