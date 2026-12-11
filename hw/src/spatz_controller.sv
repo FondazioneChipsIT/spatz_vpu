@@ -268,35 +268,69 @@ module spatz_controller
   // Buffer state signals
   logic       req_buffer_ready, req_buffer_valid, req_buffer_pop;
 
+  // Program-order vstart, updated when an instruction is accepted at decode.
+  vlen_t vstart_dec_d, vstart_dec_q;
+  `FF(vstart_dec_q, vstart_dec_d, '0)
+
+  // Check if the current instruction has an illegal vstart value
+  logic vstart_illegal;
+  assign vstart_illegal = (decoder_rsp.spatz_req.ex_unit inside {VFU, SLD})
+                              && !decoder_rsp.spatz_req.op_arith.is_scalar   // vmv.x.s / vfmv.f.s ignore vstart
+                              && (vstart_dec_q != '0);
+
   // Illegal flag of the instruction being decoded this cycle (known before the buffer)
   logic decoder_rsp_illegal;
   `ifdef VENTAGLIO
     assign spatz_req_vtl_illegal = !vtl_en_q && decoder_rsp.spatz_req.op_vtl.use_vtl;
-    assign decoder_rsp_illegal   = decoder_rsp_valid && (decoder_rsp.instr_illegal || spatz_req_vtl_illegal);
+    assign decoder_rsp_illegal   = decoder_rsp_valid && (decoder_rsp.instr_illegal || spatz_req_vtl_illegal || vstart_illegal);
   `else
-    assign decoder_rsp_illegal   = decoder_rsp_valid && decoder_rsp.instr_illegal;
+    assign decoder_rsp_illegal   = decoder_rsp_valid && (decoder_rsp.instr_illegal || vstart_illegal);
   `endif
 
-  // One element wide instruction buffer
-  fall_through_register #(
-    .T(spatz_req_t)
-  ) i_req_buffer (
-    .clk_i     (clk_i                                                          ),
-    .rst_ni    (rst_ni                                                         ),
-    .clr_i     (1'b0                                                           ),
-    .testmode_i(1'b0                                                           ),
-    .ready_o   (req_buffer_ready                                               ),
-    .valid_o   (req_buffer_valid                                               ),
-    .data_i    (decoder_rsp.spatz_req                                          ),
-    .valid_i   (decoder_rsp_valid && !decoder_rsp_illegal && issue_rsp_o.accept),
-    .data_o    (buffer_spatz_req                                               ),
-    .ready_i   (req_buffer_pop                                                 )
-  );
+  always_comb begin : proc_vstart_dec
+    vstart_dec_d = vstart_dec_q;
+    if (decoder_rsp_valid && !decoder_rsp_illegal) begin
+      if (decoder_rsp.spatz_req.op_cfg.reset_vstart)
+        vstart_dec_d = '0;
+      if (decoder_rsp.spatz_req.op == VCSR) begin
+        if (decoder_rsp.spatz_req.op_cfg.write_vstart)
+          vstart_dec_d = vlen_t'(decoder_rsp.spatz_req.rs1);
+        else if (decoder_rsp.spatz_req.op_cfg.set_vstart)
+          vstart_dec_d = vstart_dec_q |  vlen_t'(decoder_rsp.spatz_req.rs1);
+        else if (decoder_rsp.spatz_req.op_cfg.clear_vstart)
+          vstart_dec_d = vstart_dec_q & ~vlen_t'(decoder_rsp.spatz_req.rs1);
+      end
+    end
+  end
+
+  // One element wide instruction buffer (fall-through).
+  // The bypass mux is selected by the registered fill state only, so the data
+  // path does not depend on the push condition (decoder illegal + vill/accept).
+  logic       req_buffer_full_q, req_buffer_full_d;
+  logic       req_buffer_push;
+  spatz_req_t req_buffer_data_q;
+
+  assign req_buffer_push  = decoder_rsp_valid && !decoder_rsp_illegal && issue_rsp_o.accept && !req_buffer_full_q;
+  assign req_buffer_ready = !req_buffer_full_q;
+  assign req_buffer_valid = req_buffer_full_q || req_buffer_push;
+  assign buffer_spatz_req = req_buffer_full_q ? req_buffer_data_q : decoder_rsp.spatz_req;
+
+  always_comb begin : proc_req_buffer
+    req_buffer_full_d = req_buffer_full_q;
+    if (req_buffer_push && !req_buffer_pop)       req_buffer_full_d = 1'b1;
+    else if (req_buffer_full_q && req_buffer_pop) req_buffer_full_d = 1'b0;
+  end
+  `FF (req_buffer_full_q, req_buffer_full_d, 1'b0)
+  `FFL(req_buffer_data_q, decoder_rsp.spatz_req, req_buffer_push && !req_buffer_pop, '0)
 
   // vl != 0 as seen by the issue guards, independent of spatz_req_valid:
-  // in every branch of ex_issue the issued vl is zero only if vl_q is zero (scalar ops force vl = 1)
+  // in every branch of ex_issue the issued vl is zero only if vl_q is zero
+  // Scalar VSLDU moves (vmv.s.x / vfmv.s.f) are issued with vl = 0 (no-op) when vstart >= vl
   logic issue_vl_nz;
-  assign issue_vl_nz = (vl_q != '0) || (buffer_spatz_req.op_arith.is_scalar && (buffer_spatz_req.ex_unit inside {VFU, SLD}));
+  assign issue_vl_nz = (buffer_spatz_req.op_arith.is_scalar && buffer_spatz_req.ex_unit == SLD) ? (vstart_q == '0 && vl_q != '0) :
+                       (vl_q != '0) ||
+                       (buffer_spatz_req.op_arith.is_scalar && buffer_spatz_req.ex_unit == VFU) ||
+                       (buffer_spatz_req.ex_unit == LSU && buffer_spatz_req.op inside {VLRE, VSR});
 
   // LSU ops whose EMUL is LMUL itself rather than (EEW/SEW)*LMUL:
   // indexed loads/stores (data EMUL = LMUL) and whole-register ops (EMUL = NREG, carried in vlmul)
@@ -415,6 +449,12 @@ module spatz_controller
     seg_writer_d             = seg_writer_q;
     vd_base_d                = vd_base_q;
     wrote_result_narrowing_d = wrote_result_narrowing_q;
+
+    // Hazard scratch values: only meaningful for a new instruction, zero otherwise
+    span_vs1    = '0; span_vs2    = '0; span_vd    = '0;
+    raw_vs1     = '0; raw_vs2     = '0; raw_vd     = '0; war_vd = '0;
+    nochain_vs1 = '0; nochain_vs2 = '0; nochain_vd = '0;
+
 `ifdef VENTAGLIO
     vtl_table_d              = vtl_table_q;
     sb_vtl_redirect_read_o    = '0;
@@ -703,8 +743,6 @@ module spatz_controller
       end
 `endif
 
-      span_vs1 = '0; span_vs2 = '0; span_vd = '0;
-      raw_vs1  = '0; raw_vs2  = '0; raw_vd  = '0; war_vd = '0;
       for (int unsigned v = 0; v < NRVREG; v++) begin
         automatic logic [4:0] off_vs1 = 5'(v) - spatz_req.vs1;  // wraps like vs + r in 5 bits
         automatic logic [4:0] off_vs2 = 5'(v) - spatz_req.vs2;
@@ -778,7 +816,7 @@ module spatz_controller
       seg_writer_d[spatz_req.id] = spatz_req.ex_unit == LSU && spatz_req.op_mem.is_load && (nf_fields > 1);
 
       // Is this a risky instruction which should not chain?
-      if (spatz_req.op inside {VSLIDEUP, VSLIDEDOWN, VLSE, VLSEG, VLXE, VSSE, VSSEG, VSXE})
+      if (spatz_req.op inside {VSLIDEUP, VSLIDEDOWN, VLSE, VLSEG, VLXE, VSSE, VSSEG, VSXE} || (vstart_q != '0))
         scoreboard_d[spatz_req.id].prevent_chaining = 1'b1;
 
       // Is this a narrowing or widening instruction?
@@ -947,6 +985,8 @@ module spatz_controller
                            (VTL_cfg_q.sp_cfg_ratio == SP_RATIO_050) ? vl_q << 1 : vl_q;
             spatz_req.vd = (VTL_cfg_q.sp_cfg_ratio == SP_RATIO_025) ? spatz_req.op_vtl.old_vd << 2 :
                            (VTL_cfg_q.sp_cfg_ratio == SP_RATIO_050) ? spatz_req.op_vtl.old_vd << 1 : spatz_req.op_vtl.old_vd;
+            spatz_req.vstart = (VTL_cfg_q.sp_cfg_ratio == SP_RATIO_025) ? vstart_q << 2 :
+                               (VTL_cfg_q.sp_cfg_ratio == SP_RATIO_050) ? vstart_q << 1 : vstart_q;
           end
 `endif
         end
@@ -957,9 +997,9 @@ module spatz_controller
           spatz_req.vl     = vl_q;
           spatz_req.vstart = vstart_q;
 
-          // Is this a scalar request?
+          // RVV 1.0: if vstart >= vl, no operation is performed and vd is not updated.
           if (spatz_req.op_arith.is_scalar) begin
-            spatz_req.vl     = 1;
+            spatz_req.vl     = (vstart_q == '0 && vl_q != '0) ? 1 : 0;
             spatz_req.vstart = '0;
           end
         end
@@ -1007,43 +1047,21 @@ module spatz_controller
     issue_rsp_o.isfloat = |running_insn_q;
 
     // We have a new valid instruction
-    if (decoder_rsp_valid && !decoder_rsp.instr_illegal) begin
+    if (decoder_rsp_valid && !decoder_rsp_illegal) begin
       // Accept the new instruction
       issue_rsp_o.accept = 1'b1;
 
       case (decoder_rsp.spatz_req.ex_unit)
         CON: begin
-          issue_rsp_o.writeback = spatz_req.use_rd;
-        end
-        VFU: begin
-          // Do not check vtype for scalar operations running on the spatz VFU
-          // but check vtype for vfmv.f.s and vmv.x.s that have is_scalar=1 and use_vs2=1
-          if (!decoder_rsp.spatz_req.op_arith.is_scalar || decoder_rsp.spatz_req.use_vs2) begin
-            // vtype is illegal -> illegal instruction
-            if (vtype_q.vill) begin
-              issue_rsp_o.accept = 1'b0;
-              issue_rsp_o.exception = 1'b1;
-            end
-          end
+          issue_rsp_o.writeback = decoder_rsp.spatz_req.use_rd;
         end
         LSU: begin
-          if (vtype_q.vill) begin
-            issue_rsp_o.accept = 1'b0;
-            issue_rsp_o.exception = 1'b1;
-          end else begin
-            issue_rsp_o.loadstore = 1'b1;
-          end
-        end
-        SLD: begin
-          if (vtype_q.vill) begin
-            issue_rsp_o.accept = 1'b0;
-            issue_rsp_o.exception = 1'b1;
-          end
+          issue_rsp_o.loadstore = 1'b1;
         end
         default:;
       endcase // Operation type
     // The decoding resulted in an illegal instruction
-    end else if (decoder_rsp_valid && decoder_rsp.instr_illegal) begin
+    end else if (decoder_rsp_illegal) begin
       // Do not accept it
       issue_rsp_o.accept = 1'b0;
       issue_rsp_o.exception = 1'b1;
