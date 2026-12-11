@@ -1707,7 +1707,7 @@ module spatz_vfu
       vma            : spatz_req.vtype.vma,
       is_merge       : ((spatz_req.op == VMERGE) || (spatz_req.op == VFMERGE)),
       valid_bytes    : valid_bytes_wr, // count of the number of valid bytes in the VRF word (write side)
-      is_int_scalar_move: spatz_req.op_arith.is_int_scalar_move,
+      is_int_scalar_move: spatz_req.op_arith.is_int_scalar_move
     };
 
     case(operand_state_q)
