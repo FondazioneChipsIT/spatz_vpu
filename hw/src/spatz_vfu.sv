@@ -171,16 +171,23 @@ module spatz_vfu
    operand_state_t operand_state_d, operand_state_q;
   `FF(operand_state_q, operand_state_d, READ_OPERANDS)
 
+  // vcpop.m / vfirst.m walk the mask like vmsbf/vmsif/vmsof (same per-word
+  // counted bits from proc_mset), but build a scalar instead of a new vd
+  logic is_mscalar;
+  assign is_mscalar = spatz_req.op inside {VCPOP, VFIRST};
+
   // Are the VFU operands ready?
   logic op1_is_ready, op2_is_ready, op3_is_ready, operands_ready;
   assign op1_is_ready   = spatz_req_valid && (operand_state_q == READ_OPERANDS) && ((!spatz_req.op_arith.is_reduction && (!spatz_req.use_vs1 || vrf_rvalid_i[1])) || (spatz_req.op_arith.is_reduction && reduction_operand_ready_q));
   assign op2_is_ready   = spatz_req_valid && (operand_state_q == READ_OPERANDS) && ((!spatz_req.use_vs2 || vrf_rvalid_i[0]) || spatz_req.op_arith.is_reduction);
   assign op3_is_ready   = spatz_req_valid && (operand_state_q == READ_OPERANDS) && (!spatz_req.vd_is_src || vrf_rvalid_i[2]);
-  assign operands_ready = op1_is_ready && op2_is_ready && op3_is_ready && (!spatz_req.op_arith.is_scalar || vfu_rsp_ready_i) && !stall;
+  assign operands_ready = op1_is_ready && op2_is_ready && op3_is_ready &&
+                          (!(spatz_req.op_arith.is_scalar || is_mscalar) || vfu_rsp_ready_i) && !stall;
 
   // Valid operations
   logic [N_FU*ELENB-1:0] valid_operations;
-  assign valid_operations = (spatz_req.op_arith.is_scalar || spatz_req.op_arith.is_reduction) ? (ELEN == 32 ? 4'hf : 8'hff) : '1;
+  assign valid_operations = (spatz_req.op_arith.is_scalar || spatz_req.op_arith.is_reduction ||
+                            spatz_req.op inside {VCPOP, VFIRST}) ? (ELEN == 32 ? 4'hf : 8'hff) : '1;
 
   // Pending results
   logic [N_FU*ELENB-1:0] pending_results;
@@ -319,9 +326,50 @@ module spatz_vfu
 
   logic mset_found_d, mset_found_q;
   `FF(mset_found_q, mset_found_d, 1'b0)
-  
+
   vrf_data_t mset_result;
   logic      mset_word_has_set;
+
+  vlen_t mcnt_d, mcnt_q;      // vcpop: set bits counted in earlier words
+  vlen_t mfirst_d, mfirst_q;  // vfirst: index of the first set bit, valid once mset_found_q
+  `FF(mcnt_q, mcnt_d, '0)
+  `FF(mfirst_q, mfirst_d, '0)
+
+  vrf_data_t mset_set;   // counted bits of vs2 in this word (set by proc_mset)
+  elen_t     mset_base;  // bit index of this word's bit 0 (set by proc_mset)
+
+  logic [$clog2(VRFWordWidth):0]   mword_popcnt;
+  logic [$clog2(VRFWordWidth)-1:0] mword_tz;
+  logic                            mword_empty;
+
+  popcount #(
+    .INPUT_WIDTH(VRFWordWidth)
+  ) i_mword_popcount (
+    .data_i    (mset_set    ),
+    .popcount_o(mword_popcnt)
+  );
+
+  lzc #(
+    .WIDTH(VRFWordWidth),
+    .MODE (1'b0        )   // trailing zeros: index of the lowest set bit
+  ) i_mword_tz (
+    .in_i   (mset_set   ),
+    .cnt_o  (mword_tz   ),
+    .empty_o(mword_empty)
+  );
+
+  // The scalar result including this word: on the last word, the final value
+  elen_t mscalar_result;
+  always_comb begin : proc_mscalar
+    if (spatz_req.op == VCPOP)
+      mscalar_result = elen_t'(mcnt_q) + elen_t'(mword_popcnt);
+    else if (mset_found_q)
+      mscalar_result = elen_t'(mfirst_q);
+    else if (!mword_empty)
+      mscalar_result = mset_base + elen_t'(mword_tz);
+    else
+      mscalar_result = '1;  // -1: no set bit so far
+  end : proc_mscalar
 
   always_comb begin: control_proc
     // Maintain state
@@ -331,7 +379,9 @@ module spatz_vfu
     state_d           = state_q;
     narrowing_upper_d = narrowing_upper_q;
     widening_upper_d  = widening_upper_q;
-    mset_found_d        = mset_found_q;
+    mset_found_d      = mset_found_q;
+    mcnt_d            = mcnt_q;
+    mfirst_d          = mfirst_q;
 
     // We are not stalling
     stall = 1'b0;
@@ -354,7 +404,12 @@ module spatz_vfu
       // toggle the signal if requires widening
       widening_upper_d  = widening_upper_q ^ (spatz_req.op_arith.widen_vs1 || spatz_req.op_arith.widen_vs2 || spatz_req.op_arith.is_wred);
       // Update mset_found if this is a vmsbf/vmsif/vmsof instruction and the current VRF word has any set bits
-      mset_found_d      = mset_found_q | (is_mset && mset_word_has_set);
+      mset_found_d      = mset_found_q | ((is_mset || is_mscalar) && mset_word_has_set);
+      if (is_mscalar) begin
+        mcnt_d = mcnt_q + vlen_t'(mword_popcnt);
+        if (!mset_found_q && !mword_empty)
+          mfirst_d = vlen_t'(mset_base) + vlen_t'(mword_tz);
+      end
     end
 
     // Current state of the VFU
@@ -399,6 +454,8 @@ module spatz_vfu
           widening_upper_d        = 1'b0;
           narrowing_upper_d       = 1'b0;
           mset_found_d            = 1'b0;
+          mcnt_d                  = '0;
+          mfirst_d                = '0;
         end
       end else begin
         spatz_req_ready         = spatz_req_valid;
@@ -409,6 +466,8 @@ module spatz_vfu
         widening_upper_d        = 1'b0;
         narrowing_upper_d       = 1'b0;
         mset_found_d            = 1'b0;
+        mcnt_d                  = '0;
+        mfirst_d                = '0;
       end
     end
     // Do we have a new instruction?
@@ -709,6 +768,8 @@ module spatz_vfu
     // Inactive bits keep the old vd; bits >= vl are set (tail agnostic)
     mset_result       = (f & active & in_vl) | (vrf_rdata_i[2] & ~active & in_vl) | ~in_vl;
     mset_word_has_set = |set;
+    mset_set          = set;
+    mset_base         = base;
   end : proc_mset
 
   // Ordered reduction bookkeeping
@@ -826,6 +887,7 @@ module spatz_vfu
             end
 
             if (is_mset) operand1 = mset_result;
+            if (is_mscalar) operand1 = vrf_data_t'(mscalar_result);
 
             if ((spatz_req.op == VMERGE) || (spatz_req.op == VFMERGE)) begin
               automatic logic [N_FU*ELEN-1:0] mmask;
@@ -1575,8 +1637,9 @@ module spatz_vfu
     input_tag = '{
       id             : spatz_req.id,
       vsew           : spatz_req.vtype.vsew,
-      vd_addr        : spatz_req.op_arith.is_scalar ? vfu_rsp_addr_t'(spatz_req.rd) : vfu_rsp_addr_t'(vreg_addr_q[2]),
-      wb             : spatz_req.op_arith.is_scalar,
+      vstart         : spatz_req.vstart,
+      vd_addr        : (spatz_req.op_arith.is_scalar || is_mscalar) ? vfu_rsp_addr_t'(spatz_req.rd) : vfu_rsp_addr_t'(vreg_addr_q[2]),
+      wb             : spatz_req.op_arith.is_scalar || is_mscalar,
       last           : last_request,
       narrowing      : spatz_req.op_arith.is_narrowing,
       narrowing_upper: narrowing_upper_q,
@@ -1609,7 +1672,7 @@ module spatz_vfu
 
           // Direct feedthrough
           vrf_raddr_o = vreg_addr_d;
-          if (!spatz_req.op_arith.is_scalar)
+          if (!(spatz_req.op_arith.is_scalar || is_mscalar))
             input_tag.vd_addr = vfu_rsp_addr_t'(vreg_addr_d[2]);
 
           // Did we commit a word already?
@@ -2078,7 +2141,7 @@ assign vfcmp_result_accepted = result_tag.is_cmp && fu_word_complete && result_r
       .rst_ni           (rst_ni                                                                                          ),
       .operation_i      (spatz_req.op                                                                                    ),
       // Only the IPU0 executes scalar instructions
-      .operation_valid_i(spatz_req_valid && operands_ready && (!spatz_req.op_arith.is_scalar || ipu == 0) && !is_fpu_insn),
+      .operation_valid_i(spatz_req_valid && operands_ready && (!(spatz_req.op_arith.is_scalar || is_mscalar) || ipu == 0) && !is_fpu_insn),
       .operation_ready_o(ipu_ready                                                                                       ),
       .op_s1_i          (int_ipu_operand1[ipu*ELEN +: ELEN]                                                              ),
       .op_s2_i          (int_ipu_operand2[ipu*ELEN +: ELEN]                                                              ),
