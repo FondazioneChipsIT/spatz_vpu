@@ -125,7 +125,7 @@ package spatz_pkg;
     // Shifts,
     VSLL, VSRL, VSRA, VNSRL, VNSRA,
     // Merge, Move, Compress
-    VMERGE, VMV, VCOMPRESS,
+    VMERGE, VMV, VID, VCOMPRESS,
     // Mul/Mul-Add
     VMUL, VMULH, VMULHU, VMULHSU, VMACC, VNMSAC, VMADD, VNMSUB,
     // Div
@@ -204,6 +204,7 @@ package spatz_pkg;
     logic is_ordered;
     logic switch_rs1_rd;
     logic is_int_scalar_move;
+    logic is_vext;
 
     logic widen_vs1;
     logic widen_vs2;
@@ -223,6 +224,7 @@ package spatz_pkg;
     logic vm;
     logic insert;
     logic vmv;
+    logic whole_reg;
   } op_sld_t;
 
   ////////////////////////////////////
