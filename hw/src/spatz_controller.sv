@@ -1080,11 +1080,9 @@ module spatz_controller
       // Accept the new instruction
       issue_rsp_o.accept = 1'b1;
       issue_rsp_o.loadstore = spatz_req.ex_unit == LSU;
+      issue_rsp_o.writeback = decoder_rsp.spatz_req.use_rd;
 
       case (decoder_rsp.spatz_req.ex_unit)
-        CON: begin
-          issue_rsp_o.writeback = decoder_rsp.spatz_req.use_rd;
-        end
         LSU: begin
           issue_rsp_o.loadstore = 1'b1;
         end
@@ -1187,7 +1185,7 @@ module spatz_controller
       rsp_d.id      = running_insn_issue_ids_q[vfu_rsp.id];
       rsp_d.rd      = vfu_rsp.rd;
       rsp_d.data    = vfu_rsp.result;
-      rsp_d.we    = 1'b1;
+      rsp_d.we      = 1'b1;
 `ifdef MEMPOOL_SPATZ
       rsp_d.write   = 1'b1;
 `endif
