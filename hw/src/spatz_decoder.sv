@@ -517,11 +517,13 @@ module spatz_decoder
         riscv_instr::VSRL_VI,
         riscv_instr::VNSRL_WX,
         riscv_instr::VNSRL_WI,
+        riscv_instr::VNSRL_WV,
         riscv_instr::VSRA_VV,
         riscv_instr::VSRA_VX,
         riscv_instr::VSRA_VI,
         riscv_instr::VNSRA_WX,
         riscv_instr::VNSRA_WI,
+        riscv_instr::VNSRA_WV,
         riscv_instr::VMIN_VV,
         riscv_instr::VMIN_VX,
         riscv_instr::VMINU_VV,
@@ -538,6 +540,8 @@ module spatz_decoder
         riscv_instr::VREDMINU_VS,
         riscv_instr::VREDMAX_VS,
         riscv_instr::VREDMAXU_VS,
+        riscv_instr::VWREDSUM_VS,
+        riscv_instr::VWREDSUMU_VS,
         riscv_instr::VMANDN_MM,
         riscv_instr::VMAND_MM,
         riscv_instr::VMOR_MM,
@@ -616,6 +620,9 @@ module spatz_decoder
         riscv_instr::VMV_V_I,
         riscv_instr::VMV_S_X,
         riscv_instr::VID_V,
+        riscv_instr::VMSBF_M,
+        riscv_instr::VMSIF_M,
+        riscv_instr::VMSOF_M,
         riscv_instr::VZEXT_VF2,
         riscv_instr::VSEXT_VF2,
         riscv_instr::VSLIDEUP_VX,
@@ -899,6 +906,18 @@ module spatz_decoder
               spatz_req.vs2                   = arith_s1;
             end
 
+            riscv_instr::VWREDSUM_VS,
+            riscv_instr::VWREDSUMU_VS: begin
+              spatz_req.op                    = VADD;
+              spatz_req.op_arith.is_reduction = 1'b1;
+              spatz_req.op_arith.is_wred      = 1'b1;
+              // The vector operand moves to the vs1 slot below, so its signedness goes in signed_vs1
+              spatz_req.op_arith.signed_vs1   = decoder_req_i.instr inside {riscv_instr::VWREDSUM_VS};
+              // Switch vs1 and vs2
+              spatz_req.vs1                   = arith_s2;
+              spatz_req.vs2                   = arith_s1;
+            end
+
             // Vector Shift
             riscv_instr::VSLL_VV,
             riscv_instr::VSLL_VX,
@@ -913,7 +932,8 @@ module spatz_decoder
             riscv_instr::VSRL_VX,
             riscv_instr::VSRL_VI,
             riscv_instr::VNSRL_WX,
-            riscv_instr::VNSRL_WI: begin
+            riscv_instr::VNSRL_WI,
+            riscv_instr::VNSRL_WV: begin
               spatz_req.op = VSRL;
               if (func3 == OPIVI) begin
                 spatz_req.rs1 = elen_t'(arith_s1);
@@ -927,7 +947,8 @@ module spatz_decoder
             riscv_instr::VSRA_VX,
             riscv_instr::VSRA_VI,
             riscv_instr::VNSRA_WX,
-            riscv_instr::VNSRA_WI: begin
+            riscv_instr::VNSRA_WI,
+            riscv_instr::VNSRA_WV: begin
               spatz_req.op = VSRA;
               if (func3 == OPIVI) begin
                 spatz_req.rs1 = elen_t'(arith_s1);
@@ -1157,7 +1178,24 @@ module spatz_decoder
               spatz_req.use_vs1            = 1'b0;
               spatz_req.use_vs2            = 1'b0;
             end
-            
+
+            riscv_instr::VMSBF_M,
+            riscv_instr::VMSIF_M,
+            riscv_instr::VMSOF_M: begin
+              spatz_req.op = (decoder_req_i.instr inside {riscv_instr::VMSBF_M}) ? VMSBF :
+                             (decoder_req_i.instr inside {riscv_instr::VMSIF_M}) ? VMSIF : VMSOF;
+              // When masked, v0 is read word by word on the vs1 port and the old vd
+              // on the vd port; the VFU's own v0.t fetch and masked write-back are
+              // bypassed (vm = 1)
+              spatz_req.op_arith.vm = 1'b1;
+              spatz_req.use_vs1     = !arith_vm;
+              spatz_req.vs1         = '0;
+              spatz_req.vd_is_src   = !arith_vm;
+              // Reserved: vd overlapping vs2, or v0 when masked
+              if (arith_d == arith_s2 || (!arith_vm && arith_d == '0))
+                illegal_instr = 1'b1;
+            end
+
             riscv_instr::VMV1R_V,
             riscv_instr::VMV2R_V,
             riscv_instr::VMV4R_V,
@@ -1269,6 +1307,26 @@ module spatz_decoder
           spatz_req.op_arith.is_scalar            = 1'b1;
           spatz_req.op_arith.is_int_scalar_move   = 1'b1;
           spatz_req.vtype.vsew                    = decoder_req_i.vtype.vsew;
+        end
+
+        // Mask population count / find-first-set to the scalar RF
+        riscv_instr::VCPOP_M,
+        riscv_instr::VFIRST_M: begin
+          automatic vreg_t arith_s2 = decoder_req_i.instr[24:20];
+          automatic vreg_t arith_d  = decoder_req_i.instr[11:7];
+          automatic logic  arith_vm = decoder_req_i.instr[25];
+
+          spatz_req.op      = (decoder_req_i.instr inside {riscv_instr::VCPOP_M}) ? VCPOP : VFIRST;
+          spatz_req.ex_unit = VFU;
+          spatz_req.rd      = arith_d;
+          spatz_req.use_rd  = 1'b1;
+          spatz_req.vs2     = arith_s2;
+          spatz_req.use_vs2 = 1'b1;
+          // As vmsbf: when masked, v0 is read word by word on the vs1 port and the
+          // VFU's own v0.t path is bypassed (vm = 1)
+          spatz_req.op_arith.vm = 1'b1;
+          spatz_req.use_vs1     = !arith_vm;
+          spatz_req.vs1         = '0;
         end
 
         // Vector floating-point instructions
@@ -2489,6 +2547,10 @@ module spatz_decoder
             (decoder_req_i.vtype.vsew == MAXEW || decoder_req_i.vtype.vlmul == LMUL_8)) ||
            ( spatz_req.op_arith.is_vext &&
             (decoder_req_i.vtype.vsew == EW_8  || decoder_req_i.vtype.vlmul == LMUL_F8))))
+        illegal_instr = 1'b1;
+
+      // Widening reductions accumulate at 2*SEW, so SEW = ELEN is reserved
+      if (spatz_req.ex_unit == VFU && spatz_req.op_arith.is_wred && decoder_req_i.vtype.vsew == MAXEW)
         illegal_instr = 1'b1;
 
       // Add correct reset_vstart value

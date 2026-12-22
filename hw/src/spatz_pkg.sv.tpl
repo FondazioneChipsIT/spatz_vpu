@@ -160,7 +160,7 @@ package spatz_pkg;
     // Integer add-with-carry and subtract-with-borrow carry-out instructions
     VMADC, VMSBC,
     // Mask operations
-    VMANDNOT, VMAND, VMOR, VMXOR, VMORNOT, VMNAND, VMNOR, VMXNOR,
+    VMANDNOT, VMAND, VMOR, VMXOR, VMORNOT, VMNAND, VMNOR, VMXNOR, VMSBF, VMSIF, VMSOF, VCPOP, VFIRST,
     // Slide instructions
     VSLIDEUP, VSLIDEDOWN,
     // Load instructions
@@ -230,6 +230,7 @@ package spatz_pkg;
     logic switch_rs1_rd;
     logic is_int_scalar_move;
     logic is_vext;
+    logic is_wred;
 
     logic widen_vs1;
     logic widen_vs2;

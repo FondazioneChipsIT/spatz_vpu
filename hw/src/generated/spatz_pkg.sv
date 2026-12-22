@@ -135,7 +135,7 @@ package spatz_pkg;
     // Integer add-with-carry and subtract-with-borrow carry-out instructions
     VMADC, VMSBC,
     // Mask operations
-    VMANDNOT, VMAND, VMOR, VMXOR, VMORNOT, VMNAND, VMNOR, VMXNOR,
+    VMANDNOT, VMAND, VMOR, VMXOR, VMORNOT, VMNAND, VMNOR, VMXNOR, VMSBF, VMSIF, VMSOF, VCPOP, VFIRST,
     // Slide instructions
     VSLIDEUP, VSLIDEDOWN,
     // Load instructions
@@ -205,6 +205,7 @@ package spatz_pkg;
     logic switch_rs1_rd;
     logic is_int_scalar_move;
     logic is_vext;
+    logic is_wred;
 
     logic widen_vs1;
     logic widen_vs2;
@@ -529,7 +530,7 @@ package spatz_pkg;
     widen_fp8_to_fp16.exponent = operand.exponent;
     widen_fp8_to_fp16.mantissa = {operand.mantissa, 8'b0};
   endfunction
-  
+
   function automatic spatz_fp16alt_t widen_fp8_to_fp16alt(spatz_fp8_t operand);
     automatic logic [1:0]  mant = operand.mantissa;
     automatic int unsigned lz   = mant[1] ? 0 : 1;   // only used when mant != 0
