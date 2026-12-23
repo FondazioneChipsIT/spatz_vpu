@@ -1185,7 +1185,7 @@ module spatz_controller
       rsp_d.id      = running_insn_issue_ids_q[vfu_rsp.id];
       rsp_d.rd      = vfu_rsp.rd;
       rsp_d.data    = vfu_rsp.result;
-      rsp_d.we      = 1'b1;
+      rsp_d.we      = vfu_rsp.wb;
 `ifdef MEMPOOL_SPATZ
       rsp_d.write   = 1'b1;
 `endif
